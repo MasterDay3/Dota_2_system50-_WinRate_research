@@ -1,0 +1,28 @@
+In this group assignment, you will carry out a research project on real data. You will find meaningful real-world data, analyze them (discuss means, spread, skewness, kurtosis, etc.), present them visually (histograms, scatterplots, etc.), formulate two hypotheses about the variables involved, and test them with appropriate statistical methods.
+
+Examples of possible analyses
+
+Linear relationship. One hypothesis could concern a linear relationship between two characteristics. Run a linear regression, report the parameter estimates, and comment on whether your hypothesis was confirmed.
+Classification. If your data contain a binary grouping variable (i.e., consist of two groups), you can fit a logit model. To assess whether it is a good classifier, estimate the parameters on part of the data and test the model on the rest.
+Distribution fitting. You can check whether your data follow a standard distribution, using, e.g., the Kolmogorov–Smirnov test, the chi-square goodness-of-fit test.
+Comparing two samples. If you want to check whether the means of two groups differ, you can use the two-sample t-test. State which version you use and check that its assumptions are reasonable for your data.
+Independence of categorical variables. If your data contain two categorical characteristics, you can use Pearson’s chi-square test of independence to check whether they are related.
+If you use a method we did not cover in the course, you must explain what it does and why it works. Several of the best reports from previous years are attached for reference.
+
+Team
+
+Each team consists of three 2nd-year students.
+
+How the project is assessed
+
+The project is assessed through an oral defense. Written reports are not graded, but submitting both reports on time is a prerequisite for admission to the defense. Reports should be concise and to the point. Every sentence should carry information about your data and your analysis.
+
+Intermediate report
+
+The purpose of the intermediate report is to fix the teams and to state clearly what you are going to study. Submit a short report (maximum 1 page) containing:
+
+Team members: full names of all three members.
+Topic: the subject area of your research, in one or two sentences.
+Goal: what exactly you want to find out.
+Data: what the data are about, where they come from (provide a link to the source), and which variables you plan to use.
+Hypotheses: the hypotheses you plan to test, formulated in words (no formal notation required at this stage). Briefly say why each is reasonable.

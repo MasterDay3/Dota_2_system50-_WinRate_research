@@ -4,7 +4,7 @@ Statistical research project investigating Dota 2 matchmaking principles, the "5
 
 ## Repository Structure
 
-- [`DATA_GUIDEBOOK.md`](DATA_GUIDEBOOK.md) — Guidebook on Dota 2 data sources, observable vs. server-side hidden variables, fallacy/bias guards, and full variable dictionary.
+- [`DATA_GUIDEBOOK.md`](DATA_GUIDEBOOK.md) — Guidebook on Dota 2 data sources, observable vs. server-side hidden variables, fallacy/bias guards, and full variable dictionary. Section 4 specifies Collection v2 (datasets for the two report hypotheses: streak independence and teammate/opponent prior win rates).
 - [`statement.txt`](statement.txt) — Project requirements and statistical methods guideline.
 - `data/` — Ready-to-analyze ranked Dota 2 datasets collected from the OpenDota API (`lobby_type = 7`, `game_mode = 22`, `duration > 600`s):
   - `ranked_public_matches.csv` (20,000 rows × 11 cols): Cross-sectional ranked matches across all skill brackets.

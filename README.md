@@ -1,21 +1,135 @@
-# Dota_2_system50-_WinRate_research
+# Dota 2: matchmaking and losing streaks
 
-Statistical research project investigating Dota 2 matchmaking principles, the "50% winrate rule" (weak MMR convergence vs. strong post-streak compensation), and observable "hidden pool" proxies.
+University statistics project. Research question: in Dota 2 ranked matches, is the outcome explained only by the
+rating difference between the teams, or does a player's losing streak before the match also matter? And does
+matchmaking give a player stronger opponents or weaker teammates after a losing streak?
 
-## Repository Structure
+- Hypotheses and statistical methods: [methodology.md](methodology.md)
+- Project requirements: [statement.txt](statement.txt)
+- Who collects what: [maksym.md](maksym.md), [nastya.md](nastya.md) (Mykola runs shard 1 and the merge)
 
-- [`DATA_GUIDEBOOK.md`](DATA_GUIDEBOOK.md) — Guidebook on Dota 2 data sources, observable vs. server-side hidden variables, fallacy/bias guards, and full variable dictionary. Section 4 specifies Collection v2 (datasets for the two report hypotheses: streak independence and teammate/opponent prior win rates).
-- [`statement.txt`](statement.txt) — Project requirements and statistical methods guideline.
-- `data/` — Ready-to-analyze ranked Dota 2 datasets collected from the OpenDota API (`lobby_type = 7`, `game_mode = 22`, `duration > 600`s):
-  - `ranked_public_matches.csv` (20,000 rows × 11 cols): Cross-sectional ranked matches across all skill brackets.
-  - `ranked_match_details.csv` (326 rows × 26 cols): Stratified match details (`rank_diff`, `radiant_rank_std`, `dire_rank_std`, `party_imbalance`, `anon_diff`, `any_leaver`).
-  - `player_match_sequences.csv` (10,568 rows × 24 cols): Chronological ranked histories for 31 players (ranks 12–72), including `entering_streak`, `prior20_winrate`, `prior10_winrate`, `minutes_since_prev_match`, and `kda`.
-  - `player_winrate_summary.csv` (31 rows × 15 cols): Per-player summary statistics (`winrate`, `max_win_streak`, `max_loss_streak`, `avg_kda`, `abandon_count`).
-  - `teammate_matchups.csv` (141 rows × 26 cols): Non-party teammate in-match performance paired with focal player's `focal_prior20_wr` and `focal_entering_streak`.
-  - `teammate_prior_winrates.csv` (24 rows × 17 cols): Non-party teammate pairs where both players have ≥10 public prior ranked games strictly before `start_time`.
-- Collection scripts:
-  - [`collect_data.py`](collect_data.py)
-  - [`expand_datasets.py`](expand_datasets.py)
-  - [`enrich_and_collect_teammates.py`](enrich_and_collect_teammates.py)
-  - [`fast_teammate_pairs.py`](fast_teammate_pairs.py)
-  - [`boost_teammate_pairs.py`](boost_teammate_pairs.py)
+## Dataset: `data/dota_matches.csv`
+
+**One row = one ranked match from the point of view of one sampled ("focal") player.**
+
+| Column | Meaning |
+|---|---|
+| `match_id` | OpenDota / Valve match id |
+| `account_id` | focal player (32-bit Steam account id) |
+| `start_time` | match start, Unix seconds (UTC) |
+| `duration` | match length in seconds |
+| `win` | 1 if the focal player's team won, else 0 |
+| `own_rating` | focal player's rating **at match time** (scale below) |
+| `team_rating` | mean rating of the focal player's 4 teammates, **excluding** the player, over those with a known rating |
+| `opp_rating` | mean rating of the 5 opponents, over those with a known rating |
+| `rating_diff` | `team_rating − opp_rating` |
+| `n_team_rated`, `n_opp_rated` | how many teammates (0–4) / opponents (0–5) had a known rating; always ≥ 3 in the file |
+| `loss_streak` | number of consecutive losses immediately **before** this match, computed over the player's full ranked history |
+| `party_size` | size of the focal player's party (1 = solo queue) |
+
+Map side (Radiant/Dire) is used only to determine `win` and is not a variable in the dataset.
+
+### Source and endpoints
+
+Data source: [OpenDota API](https://docs.opendota.com) (`https://api.opendota.com/api`), collected from
+2026-11-28 onwards.
+
+| Endpoint | Used for |
+|---|---|
+| `/publicMatches?min_rank=&max_rank=` | recent ranked matches per medal, to find focal players |
+| `/players/{account_id}/matches?lobby_type=7` | full ranked history of a focal player → `loss_streak`, match sample |
+| `/matches/{match_id}` | the 10 players of a match, sides, party size, winner |
+| `/players/{account_id}/ratings` | rank-tier history of a player → rating at match time |
+
+### Rating at match time (important)
+
+`rank_tier` in `/matches/{match_id}` is **the player's current rank, not their rank at the time of the match**.
+OpenDota joins it from its table of current ranks whenever the match is viewed
+([`buildMatch.ts`](https://github.com/odota/core/blob/master/svc/util/buildMatch.ts)). Ranks move fast (we saw a
+player go from Legend 2 to Ancient 2 in 17 days), and winners move up after the match, so current ranks would leak
+the outcome into `rating_diff`.
+
+We therefore reconstruct every player's rank at match time from `/players/{id}/ratings`, which lists
+`(time, rank_tier)` each time OpenDota observed a **changed** rank (history exists since about December 2025):
+
+1. history not empty → rank from the **last entry recorded strictly before** `start_time`; unknown if the match is
+   older than the first entry;
+2. history empty → OpenDota never observed a change, so the rank has not changed since the history began and the
+   current `rank_tier` is the rank at match time;
+3. no account id or no rank at all → unknown.
+
+Only entries before the match are used, so the match result cannot leak into the ratings. OpenDota records a change
+when it next checks the profile, so a reconstructed rank can lag the true one by a few days (noise, not bias
+towards winners).
+
+**Check:** OpenDota stores its own match-time average rank of each lobby (`average_rank` in the player history).
+The collector compares it with the lobby mean of our reconstructed ranks and prints the correlation and mean
+difference in its report.
+
+### Rating scale
+
+`rank_tier` is a two-digit code: tens = medal (1 Herald, 2 Guardian, 3 Crusader, 4 Archon, 5 Legend, 6 Ancient,
+7 Divine, 8 Immortal), ones = star (1–5). Example: 34 = Crusader 4. We convert it to an ordinal scale:
+
+```
+rating = (medal − 1) × 5 + star        Herald 1 = 1 … Divine 5 = 35,   Immortal (80) = 36
+```
+
+Raw codes are not linear (Herald 5 = 15 and Guardian 1 = 21 are one step apart), so they must not be averaged.
+The scale counts stars, the same way OpenDota averages medals. Immortal has no stars and its leaderboard position
+is only available as a current value, so all Immortals get one value (36): the scale is censored at the top.
+
+### Filters and sampling
+
+- Ranked matches only (`lobby_type = 7`): no turbo, unranked or custom games. Matches without a result are skipped.
+- Period: matches from 2026-08-01 to the collection date. Older matches often have anonymous players
+  (`account_id = null`), and rank history only starts around December 2025.
+- Focal players: found in recent ranked matches of each medal (`/publicMatches`), at most 2 per match,
+  ~15 per medal, public match history with ≥ 5 ranked games in the period. Their list is fixed in
+  `data/focal_players.csv`.
+- Per focal player: up to 20 ranked matches from the period, drawn in a reproducible pseudo-random order (hash of
+  `match_id` and `account_id`). If the player has a rank history, only matches after its first entry are used, so
+  `own_rating` is known.
+- A row is dropped if fewer than 3 of the 4 teammates or fewer than 3 of the 5 opponents have a known rating. The
+  collector stops checking a match as soon as this threshold can no longer be reached (saves requests) and reports
+  how many rows were dropped.
+
+### Known limitations
+
+- True MMR is hidden; medals are a coarse proxy, and the matchmaker balances on MMR.
+- Reconstructed ranks lag by up to a few days; rule 2 assumes that OpenDota checked the player's profile after any
+  rank change.
+- Focal players must have a public match history ("Expose Public Match Data"), which skews towards more engaged
+  players. Ratings of other players do not need a public profile.
+- Players in a match are not independent of each other, and one focal player contributes up to 20 rows.
+- Immortal is a single value (censored scale).
+
+## How to collect
+
+Requirements: Python 3.9+, no extra packages. Every API response is cached in `data/raw_cache/` (git-ignored), so a
+run can be stopped at any time and resumed by running the same command again.
+
+```bash
+python3 test_collect_matches.py                         # unit tests of the helpers
+
+MODE=discover N_PLAYERS=120 python3 collect_matches.py  # once (Mykola): writes data/focal_players.csv
+SHARD=1/3 python3 collect_matches.py                    # each team member runs their own shard (1, 2, 3)
+MODE=merge python3 collect_matches.py                   # joins data/shards/*.csv -> data/dota_matches.csv
+```
+
+- Without a key the API allows 60 requests/min and about 3,000 requests/day per IP. The collector waits ~1 s between
+  requests, retries with backoff on 429/5xx, and stops cleanly when the daily quota is used up: run it again the
+  next day.
+- An API key (`export OPENDOTA_API_KEY=...`, never commit it) raises the limit to 300/min; calls above 3,000/day are
+  billed by OpenDota.
+- Each shard writes `data/shards/shard{k}of3.csv` and `shard{k}of3_stats.json`; both runs print a check report
+  (rows, players, unique matches, missing ratings, win rate, `loss_streak` and `rating_diff` distributions,
+  validation against `average_rank`, 3 match links for a manual check on opendota.com).
+
+## Older files
+
+Earlier exploratory datasets in `data/` (`ranked_public_matches.csv`, `ranked_match_details.csv`,
+`player_match_sequences.csv`, `player_winrate_summary.csv`, `teammate_matchups.csv`, `teammate_prior_winrates.csv`)
+and their scripts (`collect_data.py`, `expand_datasets.py`, `enrich_and_collect_teammates.py`,
+`fast_teammate_pairs.py`, `boost_teammate_pairs.py`) are described in [DATA_GUIDEBOOK.md](DATA_GUIDEBOOK.md). Their
+per-player `rank_tier` values are current ranks, not match-time ranks.

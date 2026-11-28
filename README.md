@@ -126,6 +126,29 @@ MODE=merge python3 collect_matches.py                   # joins data/shards/*.cs
   (rows, players, unique matches, missing ratings, win rate, `loss_streak` and `rating_diff` distributions,
   validation against `average_rank`, 3 match links for a manual check on opendota.com).
 
+## How to analyse
+
+Requirements: `pip install matplotlib numpy scipy statsmodels`.
+
+```bash
+python3 test_analysis.py   # unit tests of the helpers
+python3 analysis.py        # reads data/dota_matches.csv (or data/shards/*.csv before the merge)
+```
+
+`analysis.py` prints the descriptive statistics and every test from [methodology.md](methodology.md), and saves
+the plots to `figures/`:
+
+1. `1_distributions.png`: histograms of `own_rating`, `loss_streak`, `rating_diff`, `full_diff`;
+2. `2_team_vs_opp.png`: `opp_rating` against `team_rating` with y = x;
+3. `3_win_rate_by_rating_diff.png`: win rate by `rating_diff` interval with 95% CI;
+4. `4_boxplots_by_streak.png`: `rating_diff`, `full_diff`, `mate_gap`, `opp_gap` after a 3+ losing streak vs the rest;
+5. `5_logit_curves.png`: fitted P(win) against `rating_diff` for `loss_streak` = 0 and 5.
+
+Derived variables: `full_diff = (n_team_rated · team_rating + own_rating) / (n_team_rated + 1) − opp_rating`,
+`mate_gap = team_rating − own_rating`, `opp_gap = opp_rating − own_rating`, `after_streak = loss_streak ≥ 3`.
+Beyond the methodology, H1 is also reported with standard errors clustered by player and with `own_rating` as a
+control, and H2-C with the regressions `gap ~ loss_streak + own_rating`. The 70/30 split is deterministic.
+
 ## Older files
 
 Earlier exploratory datasets in `data/` (`ranked_public_matches.csv`, `ranked_match_details.csv`,

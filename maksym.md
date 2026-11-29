@@ -10,9 +10,18 @@ third of the players, so together we collect three times faster.
 | **Maksym (you)** | **2/3** | **`SHARD=2/3 python3 collect_matches.py`** |
 | Nastya | 3/3 | `SHARD=3/3 python3 collect_matches.py` |
 
-Your part: about **40 players × up to 20 matches**, roughly **7,000 API requests**, i.e. about **3 days** of
-running the script once a day (or a few hours with an API key). Everything is automatic; your job is to start the
-script each day until it reports `complete`, check the report, and push two files.
+Your part has two batches of players, and the same command does both, one after the other:
+
+| Batch | Players file | Your players | Requests | Output |
+|---|---|---|---|---|
+| 1 (base) | `data/focal_players.csv` | 40 | ~6,200 | `data/shards/shard2of3.csv` |
+| 2 (extension) | `data/focal_players_b2.csv` | 64 | ~10,000 | `data/shards/b2_shard2of3.csv` |
+
+One player costs about 155 requests, and the free limit is about 3,000 requests per day. **Plan: for the next 4 days,
+run the script every day until it stops with `Daily quota reached`, i.e. use your whole daily limit each day.** When
+batch 1 is complete, the same run moves on to batch 2 by itself. Batch 2 players are mixed across all medals, so if
+it is not finished after 4 days, that is fine: what you collected is still balanced. Push your files at the end of
+every day.
 
 ## 1. What we collect and why
 
@@ -46,40 +55,51 @@ nothing is downloaded twice.
    cd Dota_2_system50-_WinRate_research
    git checkout main && git pull
    ```
-3. Make sure `data/focal_players.csv` exists (Mykola pushes it before we start). If it is missing, run `git pull`
-   again or ask Mykola.
+3. Make sure `data/focal_players.csv` exists. `data/focal_players_b2.csv` (batch 2) appears after Mykola pushes it;
+   until then the script simply stops after batch 1.
 4. Run the tests (takes a second, no internet):
    ```bash
    python3 test_collect_matches.py
    ```
    The last line must be `... tests passed`.
 
-## 3. Daily run
+## 3. Daily run (every day for 4 days)
+
+Always `git pull` first: it brings the batch 2 player list and any fixes.
 
 macOS / Linux:
 ```bash
 cd Dota_2_system50-_WinRate_research
+git pull
 SHARD=2/3 python3 collect_matches.py
 ```
 
 Windows (PowerShell):
 ```powershell
 cd Dota_2_system50-_WinRate_research
+git pull
 $env:SHARD="2/3"; py collect_matches.py
 ```
 
 Windows (cmd):
 ```bat
+cd Dota_2_system50-_WinRate_research
+git pull
 set SHARD=2/3
 py collect_matches.py
 ```
 
 What you will see:
 ```
-shard 2/3: 40 focal players x up to 20 matches
+batch 1, shard 2/3: 40 focal players x up to 20 matches
 player 1/40 123456789: rows so far 17, requests 180, day quota left 2810
 ...
+batch 2, shard 2/3: 64 focal players x up to 20 matches
+...
 ```
+
+Batch 1 players that are already done are read from the cache in seconds (`requests 0`), so do not worry when the
+same players scroll by again each day.
 
 - The script waits ~1 second between requests on purpose (rate limit: 60 per minute). A day's quota takes about
   50 minutes; leave it running.
@@ -88,7 +108,7 @@ player 1/40 123456789: rows so far 17, requests 180, day quota left 2810
   `status: PARTIAL ...`. That is expected: **run the same command again the next day** (the quota resets every
   24 hours). It continues where it stopped.
 - If it prints `OpenDota kept failing`, the API is having problems: try again in an hour.
-- Repeat until the report says `status: complete`.
+- Repeat every day for 4 days, or until the run ends with `all batches complete: shard 2/3 is done`.
 
 Optional, faster: with an OpenDota API key (<https://www.opendota.com/api-keys>, needs a payment method; calls above
 3,000/day cost about $0.01 per 100) the limit is 300 requests/min. Set it only in your terminal and **never commit
@@ -100,9 +120,9 @@ SHARD=2/3 python3 collect_matches.py
 
 ## 4. Check the report
 
-At the end of every run the script prints a report. When your shard is `complete`, check:
+At the end of every run the script prints a report for each batch. Check it at least once per batch:
 
-- `rows kept`: should be around 600–750 (in the pilot 37 of 40 sampled matches passed the filter);
+- `rows kept`: about 15–16 per player processed (batch 1 complete: ~600–750; batch 2 complete: ~950–1,050);
 - `overall win rate`: close to 0.5 (roughly 0.45–0.55);
 - `missing rating among checked other players`: in the pilot it was 8%; up to ~20% is fine;
 - `validation ... average_rank`: correlation `r` should be above 0.95 (pilot: 0.985) and the mean difference within ±0.5 steps (pilot: +0.08);
@@ -114,18 +134,19 @@ If something looks very different, send the report text to Mykola.
 
 ## 5. Push your result
 
-Commit **only** these two files:
+At the end of **every** day, commit **only** your shard files (`shard2of3.*` and, once it exists, `b2_shard2of3.*`):
 
 ```bash
 git pull
 git add data/shards/shard2of3.csv data/shards/shard2of3_stats.json
-git commit -m "chore(core): add collection shard 2 of 3"
+git add data/shards/b2_shard2of3.csv data/shards/b2_shard2of3_stats.json   # once batch 2 has started
+git commit -m "chore(core): update collection shard 2 of 3"
 git push
 ```
 
-Do **not** commit `data/raw_cache/` (it is git-ignored and large) or anything containing an API key. You can push a
-partial shard in the middle if you like; just push again when it is complete. Mykola then runs
-`MODE=merge python3 collect_matches.py` to build `data/dota_matches.csv` from all three shards.
+Do **not** commit `data/raw_cache/` (it is git-ignored and large) or anything containing an API key. Partial files
+are fine: each push replaces the previous version. After the 4 days Mykola runs
+`MODE=merge python3 collect_matches.py` to build `data/dota_matches.csv` from all shards of all batches.
 
 ## 6. Troubleshooting
 
@@ -136,4 +157,5 @@ partial shard in the middle if you like; just push again when it is complete. My
 | `python3: command not found` (Windows) | use `py` instead of `python3` |
 | the script stopped / laptop slept | run the same command again; it resumes from the cache |
 | `status: PARTIAL` | normal, run again tomorrow |
+| run stops after batch 1 with `all batches complete (1)` | batch 2 list not pushed yet: `git pull` later and run again |
 | `git push` rejected | `git pull --rebase`, then `git push` |

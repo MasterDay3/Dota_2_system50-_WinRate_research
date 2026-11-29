@@ -113,16 +113,23 @@ run can be stopped at any time and resumed by running the same command again.
 python3 test_collect_matches.py                         # unit tests of the helpers
 
 MODE=discover N_PLAYERS=120 python3 collect_matches.py  # once (Mykola): writes data/focal_players.csv
+MODE=discover BATCH=2 N_PLAYERS=192 python3 collect_matches.py  # extension: data/focal_players_b2.csv
 SHARD=1/3 python3 collect_matches.py                    # each team member runs their own shard (1, 2, 3)
 MODE=merge python3 collect_matches.py                   # joins data/shards/*.csv -> data/dota_matches.csv
 ```
+
+- Players come in batches: batch 1 (`focal_players.csv`, 120 players, 15 per medal) and batch 2
+  (`focal_players_b2.csv`, 192 new players, 24 per medal, none repeated from batch 1). A collect run works through
+  the batches in order and writes `data/shards/shard{k}of3.csv` for batch 1 and `b2_shard{k}of3.csv` for batch 2.
+- Batch 2 is listed in medal round-robin order (Herald, Guardian, ..., Immortal, Herald, ...), so a shard that is
+  stopped early is still balanced across medals. The plan is 4 days of full daily quota per team member.
 
 - Without a key the API allows 60 requests/min and about 3,000 requests/day per IP. The collector waits ~1 s between
   requests, retries with backoff on 429/5xx, and stops cleanly when the daily quota is used up: run it again the
   next day.
 - An API key (`export OPENDOTA_API_KEY=...`, never commit it) raises the limit to 300/min; calls above 3,000/day are
   billed by OpenDota.
-- Each shard writes `data/shards/shard{k}of3.csv` and `shard{k}of3_stats.json`; both runs print a check report
+- Each shard writes a `.csv` and a `_stats.json`; collect and merge print a check report
   (rows, players, unique matches, missing ratings, win rate, `loss_streak` and `rating_diff` distributions,
   validation against `average_rank`, 3 match links for a manual check on opendota.com).
 

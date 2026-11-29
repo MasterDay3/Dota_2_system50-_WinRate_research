@@ -138,6 +138,33 @@ def test_shards_cover_all_players_once():
         raise AssertionError(bad)
 
 
+def test_interleave_keeps_every_medal_in_every_shard():
+    assert cm.interleave([[1, 2, 3], [10], [20, 21]]) == [1, 10, 20, 2, 21, 3]
+    assert cm.interleave([]) == []
+    groups = [[(m, i) for i in range(24)] for m in range(1, 9)]       # 8 medals x 24 players
+    players = cm.interleave(groups)
+    for k in (1, 2, 3):
+        part = cm.shard_players(players, k, 3)
+        assert len(part) == 64
+        assert {m for m, _ in part[:8]} == set(range(1, 9))           # first 8 already span all medals
+
+
+def test_batch_paths_and_existing_batches(tmp="test_batches_dir"):
+    assert cm.batch_paths(1, "d") == (cm.os.path.join("d", "focal_players.csv"), "shard")
+    assert cm.batch_paths(2, "d") == (cm.os.path.join("d", "focal_players_b2.csv"), "b2_shard")
+    cm.os.makedirs(tmp, exist_ok=True)
+    try:
+        assert cm.existing_batches(tmp) == []
+        for b in (1, 2):
+            cm.write_players([(b * 10, 33), (b * 10 + 1, 34)], cm.batch_paths(b, tmp)[0])
+        assert cm.existing_batches(tmp) == [1, 2]
+        assert cm.read_players(cm.batch_paths(2, tmp)[0]) == [20, 21]
+    finally:
+        for name in cm.os.listdir(tmp):
+            cm.os.remove(cm.os.path.join(tmp, name))
+        cm.os.rmdir(tmp)
+
+
 def test_csv_roundtrip(tmp="test_roundtrip.csv"):
     row = {"match_id": 1, "account_id": 2, "start_time": 3, "duration": 4, "win": 1,
            "own_rating": None, "team_rating": 12.5, "opp_rating": 13.25, "rating_diff": -0.75,

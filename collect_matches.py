@@ -8,7 +8,8 @@ because rank_tier in /matches/{id} is the player's CURRENT rank (see README).
 
 Usage (the work is split between team members by SHARD, see README):
     MODE=discover N_PLAYERS=120 python3 collect_matches.py  # once: writes data/focal_players.csv
-    SHARD=2/3 python3 collect_matches.py                    # collect your third of the players
+    MODE=discover BATCH=2 N_PLAYERS=192 python3 collect_matches.py  # extension: focal_players_b2.csv
+    SHARD=2/3 python3 collect_matches.py                    # collect your third of every batch
     MODE=merge python3 collect_matches.py                   # join shards -> data/dota_matches.csv
 Optional: OPENDOTA_API_KEY=... (higher rate limit), MATCHES_PER_PLAYER (default 20).
 Every response is cached in data/raw_cache/, so an interrupted run continues without
@@ -26,7 +27,6 @@ API = "https://api.opendota.com/api"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE_DIR = os.path.join(HERE, "data", "raw_cache")
 OUTPUT = os.path.join(HERE, "data", "dota_matches.csv")
-PLAYERS_FILE = os.path.join(HERE, "data", "focal_players.csv")
 SHARD_DIR = os.path.join(HERE, "data", "shards")
 
 API_KEY = os.environ.get("OPENDOTA_API_KEY", "").strip()
@@ -38,6 +38,7 @@ if not os.environ.get("SSL_CERT_FILE") and os.path.exists("/etc/ssl/cert.pem"):
 MODE = os.environ.get("MODE", "collect")             # discover | collect | merge
 SHARD = os.environ.get("SHARD", "1/1")               # "k/n": take every n-th player, from k
 N_PLAYERS = int(os.environ.get("N_PLAYERS", "120"))  # discover only
+BATCH = int(os.environ.get("BATCH", "1"))            # discover only: which batch of players to write
 MATCHES_PER_PLAYER = int(os.environ.get("MATCHES_PER_PLAYER", "20"))
 MIN_RATED = 3                 # need >= 3 of 4 teammates and >= 3 of 5 opponents rated
 MIN_PLAYER_MATCHES = 5        # focal player needs this many eligible matches
@@ -46,7 +47,7 @@ MIN_PLAYER_MATCHES = 5        # focal player needs this many eligible matches
 PERIOD_START = 1785542400
 DAILY_RESERVE = 10            # stop when the daily quota drops to this
 MAX_CANDIDATES_PER_MATCH = 2  # spread focal players over many discovery matches
-MAX_DISCOVERY_PAGES = 15      # /publicMatches pages (100 matches each) per medal
+MAX_DISCOVERY_PAGES = 30      # /publicMatches pages (100 matches each) per medal
 MEDALS = range(1, 9)          # 1 Herald ... 7 Divine, 8 Immortal
 
 COLUMNS = ["match_id", "account_id", "start_time", "duration", "win", "own_rating",
@@ -299,13 +300,22 @@ def get_ratings(c, account_id):
 
 # ---------------------------------------------------------------- step 1: players
 
-def discover_players(c):
+def interleave(groups):
+    """Round-robin over the groups: [[a1, a2], [b1]] -> [a1, b1, a2]."""
+    out = []
+    for i in range(max((len(g) for g in groups), default=0)):
+        out.extend(g[i] for g in groups if i < len(g))
+    return out
+
+
+def discover_players(c, exclude=frozenset()):
     """~N_PLAYERS public focal players spread over the 8 medals (by current rank).
 
-    Returns [(account_id, current_rank_tier)], ordered by medal.
+    Players in `exclude` (earlier batches) are skipped. Returns [(account_id, current_rank_tier)]
+    interleaved by medal, so a shard that is only partly collected still covers every medal.
     """
     per_medal = -(-N_PLAYERS // len(MEDALS))
-    chosen, seen = [], set()
+    chosen, seen = [], set(exclude)
     for medal in MEDALS:
         found, before = [], None
         for page in range(MAX_DISCOVERY_PAGES):
@@ -341,19 +351,33 @@ def discover_players(c):
                     found.append((aid, rt))
                     taken += 1
         print(f"medal {medal}: {len(found)} players")
-        chosen.extend(found)
-    return chosen
+        chosen.append(found)
+    return interleave(chosen)
 
 
-def write_players(players):
-    with open(PLAYERS_FILE, "w", encoding="utf-8") as f:
+def batch_paths(b, data_dir=os.path.join(HERE, "data")):
+    """(focal players file, shard file prefix) of batch b; batch 1 keeps the original names."""
+    if b == 1:
+        return os.path.join(data_dir, "focal_players.csv"), "shard"
+    return os.path.join(data_dir, f"focal_players_b{b}.csv"), f"b{b}_shard"
+
+
+def existing_batches(data_dir=os.path.join(HERE, "data")):
+    b = 1
+    while os.path.exists(batch_paths(b, data_dir)[0]):
+        b += 1
+    return list(range(1, b))
+
+
+def write_players(players, path):
+    with open(path, "w", encoding="utf-8") as f:
         f.write("account_id,rank_tier_at_discovery\n")
         for aid, rt in players:
             f.write(f"{aid},{rt}\n")
 
 
-def read_players():
-    with open(PLAYERS_FILE, encoding="utf-8") as f:
+def read_players(path):
+    with open(path, encoding="utf-8") as f:
         lines = f.read().split("\n")[1:]
     return [int(line.split(",")[0]) for line in lines if line.strip()]
 
@@ -545,17 +569,33 @@ def new_stats():
 
 
 def run_discover(c):
-    players = discover_players(c)
-    write_players(players)
-    print(f"wrote {len(players)} players to {os.path.relpath(PLAYERS_FILE, HERE)}")
+    path, _ = batch_paths(BATCH)
+    if os.path.exists(path):
+        raise SystemExit(f"{os.path.relpath(path, HERE)} already exists; pick a new BATCH")
+    if BATCH != 1 and existing_batches() != list(range(1, BATCH)):
+        raise SystemExit(f"batches must be numbered without gaps: create batch {len(existing_batches()) + 1}")
+    exclude = {aid for b in existing_batches() for aid in read_players(batch_paths(b)[0])}
+    players = discover_players(c, exclude)
+    write_players(players, path)
+    print(f"wrote {len(players)} players to {os.path.relpath(path, HERE)}")
 
 
 def run_collect(c):
-    if not os.path.exists(PLAYERS_FILE):
+    batches = existing_batches()
+    if not batches:
         raise SystemExit("data/focal_players.csv not found: git pull, or run MODE=discover first")
     k, n = parse_shard(SHARD)
-    players = shard_players(read_players(), k, n)
-    print(f"shard {k}/{n}: {len(players)} focal players x up to {MATCHES_PER_PLAYER} matches")
+    for b in batches:
+        if collect_shard(c, b, k, n) != "complete":
+            return
+    print(f"\nall batches complete ({len(batches)}): shard {k}/{n} is done")
+
+
+def collect_shard(c, b, k, n):
+    """Collects shard k/n of batch b, writes its csv + stats and returns the status."""
+    players_file, prefix = batch_paths(b)
+    players = shard_players(read_players(players_file), k, n)
+    print(f"\nbatch {b}, shard {k}/{n}: {len(players)} focal players x up to {MATCHES_PER_PLAYER} matches")
     stats, rows, status = new_stats(), [], "complete"
     stats["players_total"] = len(players)
     try:
@@ -567,7 +607,7 @@ def run_collect(c):
         status = "PARTIAL: API kept failing, run the same command again later"
         print(f"\nOpenDota kept failing on {e}. Everything fetched so far is cached.")
     os.makedirs(SHARD_DIR, exist_ok=True)
-    base = os.path.join(SHARD_DIR, f"shard{k}of{n}")
+    base = os.path.join(SHARD_DIR, f"{prefix}{k}of{n}")
     write_csv(rows, base + ".csv")
     del stats["avg_rank_by_match"]
     stats["status"] = status
@@ -576,6 +616,7 @@ def run_collect(c):
     print(f"wrote {len(rows)} rows to {os.path.relpath(base, HERE)}.csv (+ _stats.json); "
           f"requests this run: {c.requests}, day quota left: {c.remaining_day}")
     report(rows, stats, status)
+    return status
 
 
 def run_merge():

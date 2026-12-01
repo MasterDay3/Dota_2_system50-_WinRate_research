@@ -6,10 +6,10 @@
  "dropped_opp": 22,
  "skipped_not_ranked": 0,
  "skipped_focal_missing": 0,
- "checked_players": 5853,
+ "checked_players": 5862,
  "missing_players": 490,
  "rated_from_history": 2321,
- "rated_from_unchanged": 3042,
+ "rated_from_unchanged": 3051,
  "validation": [
   [
    2.286,
@@ -2118,7 +2118,11 @@
   [
    36.0,
    35
+  ],
+  [
+   36.0,
+   35
   ]
  ],
- "status": "PARTIAL: daily quota reached, run the same command again tomorrow"
+ "status": "complete"
 }

@@ -165,6 +165,20 @@ def test_batch_paths_and_existing_batches(tmp="test_batches_dir"):
         cm.os.rmdir(tmp)
 
 
+def test_claimed_tail():
+    files = ["b2_shard2of3.csv", "b2_shard2of3_tail24.csv", "b2_shard2of3_tail24_stats.json",
+             "shard2of3_tail10.csv", "b2_shard3of3_tail30.csv", "b2_shard2of3_tailx.csv"]
+    assert cm.claimed_tail(files, "b2_shard", 2, 3) == 24
+    assert cm.claimed_tail(files, "shard", 2, 3) == 10      # batch 1 prefix does not match b2_ files
+    assert cm.claimed_tail(files, "b2_shard", 1, 3) == 0
+
+
+def test_dedupe_rows():
+    rows = [{"account_id": 1, "match_id": 5, "win": 1}, {"account_id": 2, "match_id": 5, "win": 0},
+            {"account_id": 1, "match_id": 5, "win": 0}]
+    assert cm.dedupe_rows(rows) == rows[:2]
+
+
 def test_csv_roundtrip(tmp="test_roundtrip.csv"):
     row = {"match_id": 1, "account_id": 2, "start_time": 3, "duration": 4, "win": 1,
            "own_rating": None, "team_rating": 12.5, "opp_rating": 13.25, "rating_diff": -0.75,

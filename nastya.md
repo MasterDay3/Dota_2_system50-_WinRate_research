@@ -15,13 +15,15 @@ Your part has two batches of players, and the same command does both, one after 
 | Batch | Players file | Your players | Requests | Output |
 |---|---|---|---|---|
 | 1 (base) | `data/focal_players.csv` | 40 | ~6,200 | `data/shards/shard3of3.csv` |
-| 2 (extension) | `data/focal_players_b2.csv` | 64 | ~10,000 | `data/shards/b2_shard3of3.csv` |
+| 2 (extension) | `data/focal_players_b2.csv` | 40 of 64 (update below) | ~6,200 | `data/shards/b2_shard3of3.csv` |
 
 One player costs about 155 requests, and the free limit is about 3,000 requests per day. **Plan: for the next 4 days,
 run the script every day until it stops with `Daily quota reached`, i.e. use your whole daily limit each day.** When
 batch 1 is complete, the same run moves on to batch 2 by itself. Batch 2 players are mixed across all medals, so if
 it is not finished after 4 days, that is fine: what you collected is still balanced. Push your files at the end of
 every day.
+
+**Update (Dec 1):** Mykola finished his shard and now collects the **last 24 players of your batch 2** (file `data/shards/b2_shard3of3_tail24.csv`). After `git pull` your run skips them automatically and prints `the last 24 players of this shard are collected by a helper`, so your batch 2 is complete at 40 players. Nothing else changes.
 
 ## 1. What we collect and why
 
@@ -94,7 +96,7 @@ What you will see:
 batch 1, shard 3/3: 40 focal players x up to 20 matches
 player 1/40 123456789: rows so far 17, requests 180, day quota left 2810
 ...
-batch 2, shard 3/3: 64 focal players x up to 20 matches
+batch 2, shard 3/3: 40 focal players x up to 20 matches
 ...
 ```
 
@@ -122,7 +124,7 @@ SHARD=3/3 python3 collect_matches.py
 
 At the end of every run the script prints a report for each batch. Check it at least once per batch:
 
-- `rows kept`: about 15–16 per player processed (batch 1 complete: ~600–750; batch 2 complete: ~950–1,050);
+- `rows kept`: about 15–16 per player processed (batch 1 complete: ~600–750; batch 2 complete: ~600–650);
 - `overall win rate`: close to 0.5 (roughly 0.45–0.55);
 - `missing rating among checked other players`: in the pilot it was 8%; up to ~20% is fine;
 - `validation ... average_rank`: correlation `r` should be above 0.95 (pilot: 0.985) and the mean difference within ±0.5 steps (pilot: +0.08);

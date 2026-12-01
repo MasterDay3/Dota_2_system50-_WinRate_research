@@ -10,6 +10,7 @@ Usage (the work is split between team members by SHARD, see README):
     MODE=discover N_PLAYERS=120 python3 collect_matches.py  # once: writes data/focal_players.csv
     MODE=discover BATCH=2 N_PLAYERS=192 python3 collect_matches.py  # extension: focal_players_b2.csv
     SHARD=2/3 python3 collect_matches.py                    # collect your third of every batch
+    BATCH=2 SHARD=2/3 TAIL=24 python3 collect_matches.py    # help: last 24 players of a shard, last first
     MODE=merge python3 collect_matches.py                   # join shards -> data/dota_matches.csv
 Optional: OPENDOTA_API_KEY=... (higher rate limit), MATCHES_PER_PLAYER (default 20).
 Every response is cached in data/raw_cache/, so an interrupted run continues without
@@ -38,7 +39,8 @@ if not os.environ.get("SSL_CERT_FILE") and os.path.exists("/etc/ssl/cert.pem"):
 MODE = os.environ.get("MODE", "collect")             # discover | collect | merge
 SHARD = os.environ.get("SHARD", "1/1")               # "k/n": take every n-th player, from k
 N_PLAYERS = int(os.environ.get("N_PLAYERS", "120"))  # discover only
-BATCH = int(os.environ.get("BATCH", "1"))            # discover only: which batch of players to write
+BATCH = int(os.environ.get("BATCH", "1"))            # discover: batch to write; TAIL: batch to help with
+TAIL = int(os.environ.get("TAIL", "0"))              # help a teammate: collect the last TAIL players of SHARD
 MATCHES_PER_PLAYER = int(os.environ.get("MATCHES_PER_PLAYER", "20"))
 MIN_RATED = 3                 # need >= 3 of 4 teammates and >= 3 of 5 opponents rated
 MIN_PLAYER_MATCHES = 5        # focal player needs this many eligible matches
@@ -369,6 +371,24 @@ def existing_batches(data_dir=os.path.join(HERE, "data")):
     return list(range(1, b))
 
 
+def claimed_tail(files, prefix, k, n):
+    """Players at the end of shard k/n already taken by a helper file {prefix}{k}of{n}_tail{N}.csv."""
+    start = f"{prefix}{k}of{n}_tail"
+    sizes = [f[len(start):-4] for f in files if f.startswith(start) and f.endswith(".csv")]
+    return max((int(x) for x in sizes if x.isdigit()), default=0)
+
+
+def dedupe_rows(rows):
+    """Keeps the first row of every (account_id, match_id): a helper and the shard owner may overlap."""
+    seen, out = set(), []
+    for r in rows:
+        key = (r["account_id"], r["match_id"])
+        if key not in seen:
+            seen.add(key)
+            out.append(r)
+    return out
+
+
 def write_players(players, path):
     with open(path, "w", encoding="utf-8") as f:
         f.write("account_id,rank_tier_at_discovery\n")
@@ -585,17 +605,35 @@ def run_collect(c):
     if not batches:
         raise SystemExit("data/focal_players.csv not found: git pull, or run MODE=discover first")
     k, n = parse_shard(SHARD)
+    if TAIL:
+        if BATCH not in batches:
+            raise SystemExit(f"batch {BATCH} not found: git pull")
+        collect_shard(c, BATCH, k, n, tail=TAIL)
+        return
     for b in batches:
         if collect_shard(c, b, k, n) != "complete":
             return
     print(f"\nall batches complete ({len(batches)}): shard {k}/{n} is done")
 
 
-def collect_shard(c, b, k, n):
-    """Collects shard k/n of batch b, writes its csv + stats and returns the status."""
+def collect_shard(c, b, k, n, tail=0):
+    """Collects shard k/n of batch b, writes its csv + stats and returns the status.
+
+    tail > 0: a helper collects the last `tail` players of the shard (last first) into a separate
+    file; the shard owner's runs then skip those players (see claimed_tail).
+    """
     players_file, prefix = batch_paths(b)
     players = shard_players(read_players(players_file), k, n)
-    print(f"\nbatch {b}, shard {k}/{n}: {len(players)} focal players x up to {MATCHES_PER_PLAYER} matches")
+    if tail:
+        players, name = players[-tail:][::-1], f"{prefix}{k}of{n}_tail{tail}"
+    else:
+        files = os.listdir(SHARD_DIR) if os.path.isdir(SHARD_DIR) else []
+        claimed, name = claimed_tail(files, prefix, k, n), f"{prefix}{k}of{n}"
+        if claimed:
+            players = players[:-claimed]
+            print(f"\n(the last {claimed} players of this shard are collected by a helper: skipped)")
+    print(f"\nbatch {b}, shard {k}/{n}{' tail' if tail else ''}: {len(players)} focal players "
+          f"x up to {MATCHES_PER_PLAYER} matches")
     stats, rows, status = new_stats(), [], "complete"
     stats["players_total"] = len(players)
     try:
@@ -607,7 +645,7 @@ def collect_shard(c, b, k, n):
         status = "PARTIAL: API kept failing, run the same command again later"
         print(f"\nOpenDota kept failing on {e}. Everything fetched so far is cached.")
     os.makedirs(SHARD_DIR, exist_ok=True)
-    base = os.path.join(SHARD_DIR, f"{prefix}{k}of{n}")
+    base = os.path.join(SHARD_DIR, name)
     write_csv(rows, base + ".csv")
     del stats["avg_rank_by_match"]
     stats["status"] = status
@@ -630,8 +668,11 @@ def run_merge():
             stats[k] += s.get(k, 0)
         stats["validation"] += s.get("validation", [])
         statuses.append(f"{f[:-4]}: {s.get('status')}")
-    write_csv(rows, OUTPUT)
-    print(f"merged {len(files)} shards, {len(rows)} rows -> {os.path.relpath(OUTPUT, HERE)}")
+    unique = dedupe_rows(rows)
+    write_csv(unique, OUTPUT)
+    print(f"merged {len(files)} shards, {len(unique)} rows ({len(rows) - len(unique)} duplicates removed) "
+          f"-> {os.path.relpath(OUTPUT, HERE)}")
+    rows = unique
     report(rows, stats, "; ".join(statuses))
 
 

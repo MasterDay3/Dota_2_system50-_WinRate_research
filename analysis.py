@@ -34,7 +34,7 @@ def load_rows():
     rows = []
     for f in files:
         rows += cm.read_csv(os.path.join(cm.SHARD_DIR, f))
-    return rows, "shards: " + ", ".join(files)
+    return cm.dedupe_rows(rows), "shards: " + ", ".join(files)
 
 
 def derive(row):

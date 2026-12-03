@@ -1,11 +1,12 @@
-"""Player-level features from the cached full match histories, for every collected row.
+"""Player-history data for the report, built from the cached full match histories (no API requests).
 
-Run (no API requests, reads data/raw_cache/ only; takes seconds):
-    SHARD=3/3 python3 history_features.py
-Writes data/history_features/shard{k}of{n}.csv with one row per (match_id, account_id) of data/shards/*.csv
-whose player has a cached history on this machine (your own shard and any tail you collected).
+Run (takes seconds; every team member can run it, results from several machines are merged):
+    python3 history_features.py
 
-Columns:
+Writes two files that the report reads, so it does not need anyone's local cache:
+
+data/history_features.csv: one row per (match_id, account_id) of data/shards/*.csv whose focal player has a cached
+history on this machine. Rows already in the file are kept, new ones are added.
     baseline_wr   the player's win rate over their whole ranked history, without this match and without the
                   10 games before and after it (so neither the streak nor short-term form is counted)
     n_baseline    number of games behind baseline_wr
@@ -13,6 +14,11 @@ Columns:
     games_24h     ranked games the player started in the 24 hours before this match
     pause_h       hours between the end of the previous ranked game and the start of this one
     loss_streak_check  loss_streak recomputed from the cache (must equal the dataset column)
+
+data/focal_results.csv: one row per focal player: the results (1 = win, 0 = loss) of all their ranked games with a
+result since 2024-01-01, in time order, as one string. Used for the runs and permutation tests. A player already in
+the file is replaced only by a longer (more recent) history.
+    account_id, first_start, last_start, n_games, results
 """
 
 import csv
@@ -23,10 +29,13 @@ import os
 import collect_matches as cm
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT_DIR = os.path.join(HERE, "data", "history_features")
+FEATURES = os.path.join(HERE, "data", "history_features.csv")
+RESULTS = os.path.join(HERE, "data", "focal_results.csv")
 WINDOW = 10                    # games on each side of the match left out of baseline_wr
+RESULTS_SINCE = 1704067200     # 2024-01-01 00:00 UTC
 COLUMNS = ["match_id", "account_id", "baseline_wr", "n_baseline", "win_streak", "games_24h", "pause_h",
            "loss_streak_check"]
+RESULT_COLUMNS = ["account_id", "first_start", "last_start", "n_games", "results"]
 
 
 def load_history(account_id):
@@ -65,33 +74,73 @@ def features(games, match_id):
     }
 
 
+def results_row(account_id, games, since=RESULTS_SINCE):
+    """Compact record of a player's results since `since`, or None if there are no games."""
+    games = [g for g in games if g["start_time"] >= since]
+    if not games:
+        return None
+    return {"account_id": account_id, "first_start": games[0]["start_time"], "last_start": games[-1]["start_time"],
+            "n_games": len(games),
+            "results": "".join(str(cm.player_won(g["player_slot"], g["radiant_win"])) for g in games)}
+
+
+def merge_results(old, new):
+    """Per player keep the record with more games (a later download of the same history)."""
+    out = {r["account_id"]: r for r in old}
+    for r in new:
+        if r["account_id"] not in out or r["n_games"] > out[r["account_id"]]["n_games"]:
+            out[r["account_id"]] = r
+    return [out[k] for k in sorted(out)]
+
+
+def read_table(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, newline="", encoding="utf-8") as f:
+        return [{k: (v if k == "results" else cm.parse_value(v)) for k, v in r.items()} for r in csv.DictReader(f)]
+
+
+def write_table(rows, path, columns):
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=columns)
+        w.writeheader()
+        w.writerows(rows)
+
+
 def main():
-    k, n = cm.parse_shard(os.environ.get("SHARD", ""))
     rows = []
     for f in sorted(glob.glob(os.path.join(cm.SHARD_DIR, "*.csv"))):
         rows += cm.read_csv(f)
     rows = cm.dedupe_rows(rows)
-    out, mismatched, cache = [], 0, {}
+    focal = []
+    for b in cm.existing_batches():
+        focal += cm.read_players(cm.batch_paths(b)[0])
+
+    histories = {aid: load_history(aid) for aid in set(focal) | {r["account_id"] for r in rows}}
+    histories = {aid: h for aid, h in histories.items() if h}
+
+    old = read_table(FEATURES)
+    done = {(r["match_id"], r["account_id"]) for r in old}
+    added, mismatched = [], 0
     for r in rows:
-        aid = r["account_id"]
-        if aid not in cache:
-            cache[aid] = load_history(aid)
-        if cache[aid] is None:
+        key = (r["match_id"], r["account_id"])
+        if key in done or r["account_id"] not in histories:
             continue
-        feat = features(cache[aid], r["match_id"])
+        feat = features(histories[r["account_id"]], r["match_id"])
         if feat is None:
             continue
         mismatched += feat["loss_streak_check"] != r["loss_streak"]
-        out.append({"match_id": r["match_id"], "account_id": aid, **feat})
-    os.makedirs(OUT_DIR, exist_ok=True)
-    path = os.path.join(OUT_DIR, f"shard{k}of{n}.csv")
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=COLUMNS)
-        w.writeheader()
-        w.writerows(out)
-    players = len({r["account_id"] for r in out})
-    print(f"wrote {len(out)} rows for {players} players to {os.path.relpath(path, HERE)}; "
-          f"loss_streak mismatches: {mismatched} (must be 0)")
+        added.append({"match_id": r["match_id"], "account_id": r["account_id"], **feat})
+    feats = sorted(old + added, key=lambda r: (r["account_id"], r["match_id"]))
+    write_table(feats, FEATURES, COLUMNS)
+    print(f"{os.path.relpath(FEATURES, HERE)}: {len(feats)} of {len(rows)} dataset rows "
+          f"({len(added)} added on this machine); loss_streak mismatches among added: {mismatched} (must be 0)")
+
+    new = [results_row(aid, histories[aid]) for aid in focal if aid in histories]
+    res = merge_results(read_table(RESULTS), [r for r in new if r])
+    write_table(res, RESULTS, RESULT_COLUMNS)
+    print(f"{os.path.relpath(RESULTS, HERE)}: {len(res)} of {len(focal)} focal players, "
+          f"{sum(r['n_games'] for r in res)} games since 2024-01-01")
 
 
 if __name__ == "__main__":

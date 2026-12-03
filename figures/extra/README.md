@@ -1,99 +1,101 @@
-# Додаткові графіки: рейтинг, серії поразок і «форма»
+# Extra figures: rating, losing streaks and form
 
-Графіки зроблено скриптом [`extra_figures.py`](../../extra_figures.py). Запуск:
+Made by [`extra_figures.py`](../../extra_figures.py):
 
 ```bash
 pip install matplotlib numpy pandas statsmodels
 python3 extra_figures.py
 ```
 
-Дані:
-- **рейтингові матчі** з `data/shards/*.csv` (усі шарди команди): 4,051 матч, 245 гравців;
-- **повні історії рейтингових ігор** з `data/raw_cache/players/*/matches.json`: тільки гравці, зібрані на цьому
-  комп'ютері (шард 3, 74 гравці, 60 тис. матчів з 2024 року). Кеш не комітиться, тому графіки 3 і 4 кожен
-  перебудовує на своєму кеші, а без кешу скрипт їх пропускає.
+Data:
+- **rated matches** from `data/dota_matches.csv` (or `data/shards/*.csv` before the merge);
+- **full ranked histories since 2024** of all focal players from `data/focal_results.csv` (written by
+  `history_features.py`), for figures 3 and 4. No local cache is needed.
 
-На всіх графіках риски показують 95% довірчий інтервал.
+On every figure the bars or lines around a dot show the 95% confidence interval. The tests behind the figures and
+their exact numbers are in [report.ipynb](../../report.ipynb).
 
-## Головний висновок
+## Main message
 
-Результат матчу пояснюється не лише різницею рейтингів. Рейтинг передбачає результат слабко (графік 1), а результати
-гравця не незалежні: після серії поразок він виграє рідше, ніж зазвичай (графіки 2, 3), довгих серій поразок більше,
-ніж дала б випадковість (графік 4), а програні після серії матчі стають розгромами (графік 5).
+A losing streak is followed by a lower win rate than the rating difference predicts, but the figures do not show a
+"loser queue": the results of a player cluster in **both** directions (form), and the matchmaker balances the teams
+on hidden MMR, so medal differences decide little.
 
-| # | Графік | Що показує | Число |
-|---|---|---|---|
-| 1 | [Рейтинг і результат](1_rating_diff.png) | рейтинг впливає, але слабко | +2 зірки дають лише ~59% перемог |
-| 2 | [Поріг після 3 поразок](2_loss_streak.png) | до 2 поразок нічого, з 3-ї падіння | 49–52% → 46%, після 5+ поразок 38% |
-| 3 | [«Форма»](3_momentum.png) | серії діють в обидва боки | після 5+ поразок −8.2 п.п., після 5+ перемог +3.3 п.п. |
-| 4 | [Серії проти випадковості](4_streaks_vs_chance.png) | серії поразок — не просто невезіння | 1,031 серія проти ~958 (+8%, p < 0.003) |
-| 5 | [Тривалість матчів](5_duration.png) | після серії поразки стають розгромами | 37.2 хв проти 41.0 хв (p = 0.02) |
-| 6 | [Рейтинг за рангами](6_rating_by_tier.png) | на вершині рейтинг не працює | Divine–Immortal: вплив ≈ 0 |
+| # | Figure | What it shows |
+|---|---|---|
+| 1 | [Rating and outcome](1_rating_diff.png) | teams are balanced, so rating differences decide little (+2 stars ≈ 59% wins) |
+| 2 | [Losing streak](2_loss_streak.png) | nothing after 1–2 losses, a lower win rate from the third loss on |
+| 3 | [Form](3_momentum.png) | after losing streaks a player is below their own level, after winning streaks above it |
+| 4 | [Streaks vs chance](4_streaks_vs_chance.png) | long streaks of **both** kinds are more frequent than in shuffled histories |
+| 5 | [Match duration](5_duration.png) | lost matches after a streak end ~3–4 min sooner (exploratory) |
+| 6 | [Rating by rank group](6_rating_by_tier.png) | at Divine–Immortal the rating hardly predicts the outcome |
 
-## 1. Рейтинг передбачає результат слабко
+## 1. Teams are balanced, so rating differences decide little
 
 ![](1_rating_diff.png)
 
-Матчі згруповано за різницею рейтингів команд у зірках медалі (моя команда мінус суперники). Частка перемог росте з
-різницею, але повільно: навіть команда, сильніша на 2+ зірки, виграє лише ~59%. Матчмейкінг збирає майже рівні
-команди, тому рейтинг сам по собі мало що вирішує. Це основа нашого питання: якщо рейтинг пояснює мало, є місце для
-інших чинників.
+Matches grouped by the rating difference of the teams in medal stars (my team minus the opponents). The win rate
+rises with the difference, but slowly: even a team 2+ stars stronger wins only ~59%. The matchmaker balances the
+teams on hidden MMR, so the medal differences we see are small and partly measurement noise. A weak slope is a sign
+of balanced matches, not by itself a sign of "other factors".
 
-## 2. Поріг після 3 поразок
+## 2. The win rate drops from the third loss in a row
 
 ![](2_loss_streak.png)
 
-Частка перемог залежно від кількості поразок поспіль перед матчем. Після 0–2 поразок вона ~50%, з 3-ї поразки
-падає. Тому в H1 «після серії» означає `loss_streak ≥ 3`. Групи 4 і 5+ малі (113 і 154 матчі), тож у моделі їх
-об'єднано в одну групу «3+».
+Win rate by the number of losses in a row before the match. After 0–2 losses it is ~50–52%, from the third loss on
+it is lower. The groups 4 and 5+ are small, so their intervals are wide. This shape was seen in the data, so the
+report's planned test (H1) uses the streak length itself, and "3+" is an illustration.
 
-## 3. «Форма»: результати злипаються в серії
+## 3. Form: results cluster in both directions
 
 ![](3_momentum.png)
 
-Для кожного матчу з історії гравця порівнюємо результат з **його власним рівнем у той період**: це частка перемог у
-його іграх ±60 матчів навколо, без 10 найближчих. Так прибирається і різниця між гравцями, і те, що гравець з часом
-покращується або гіршає.
+For every game of a player's history we compare the result with **their own level in that period**: their win
+rate within ±60 games around it, without the 10 nearest. This removes both the differences between players and
+slow changes of skill.
 
-- Якби матчі були незалежні, усі точки лежали б на нулі.
-- Якби рейтингова система «повертала до 50%», після серії перемог точки були б нижче нуля (сильніші суперники).
-- Насправді точки ростуть зліва направо: після 5+ поразок гравець виграє на 8.2 п.п. рідше за свій рівень, після
-  5+ перемог на 3.3 п.п. частіше. Ефект після поразок удвічі сильніший.
+- If games were independent, all dots would lie at zero.
+- If the rating "pulled players back to 50%" (stronger opponents after wins), the dots after win streaks would be
+  below zero.
+- In fact the dots rise from left to right on both sides: after 5+ losses a player wins ~5 pp less often than their
+  level, after 5+ wins ~4 pp more often.
 
-Тобто «тільт» — лише одна сторона явища. Друга — «гаряча рука»: у гравця бувають хороші й погані періоди, і рейтинг
-за ними не встигає.
+So the effect is not only about losses: players have good and bad periods ("form"), and the rating follows them
+with a delay. Tilt may be part of it, but it is not needed to explain the picture.
 
-## 4. Довгих серій поразок більше, ніж дає випадковість
+## 4. Long streaks of both kinds are more frequent than chance
 
 ![](4_streaks_vs_chance.png)
 
-Перевірка перестановками. Для кожного гравця ми 300 разів перемішали порядок його результатів (та сама кількість
-перемог і поразок, але випадковий порядок) і порахували серії з 5+ поразок. Це блакитна гістограма: стільки серій
-дало б чисте невезіння. Реально таких серій 1,031, на 8% більше, і це правіше за всі 300 симуляцій. Окремо runs test
-(Вальда–Вольфовіца) по 72 гравцях з 50+ іграми з 2024 року дає z = −4.9, p ≈ 10⁻⁶: серій менше, ніж за
-випадковості, тобто однакові результати йдуть поспіль частіше.
+A permutation test. We shuffled each player's results 200 times (the same numbers of wins and losses, in random
+order) and counted the streaks of 5+ equal results. Light bars shuffle the whole history; dark bars shuffle only
+within blocks of 20 consecutive games, which keeps slow changes of skill, so what remains is short-range
+dependence. In every case the real histories have more long streaks than all shuffles (p ≤ 0.005), and long **win**
+streaks are over-represented at least as much as long losing streaks. The report adds a runs test (Wald–Wolfowitz)
+and a χ² goodness-of-fit test against the geometric law, with the same conclusion.
 
-## 5. Після серії поразки стають розгромами
+## 5. Lost matches after a streak end sooner
 
 ![](5_duration.png)
 
-Середня тривалість матчів. Після 3+ поразок поспіль **програні** матчі закінчуються на ~4 хв швидше (37.2 хв проти
-41.0 хв), а виграні такими не стають. Команда розвалюється або здається раніше. Це поведінковий слід тільту, який не
-залежить від рейтингу. p = 0.02 з регресії `тривалість ~ after3 × win + rating_diff` з похибками, кластеризованими
-за гравцем.
+Mean match duration. After 3+ losses in a row, **lost** matches end ~3–4 minutes sooner; won matches do not. The
+team collapses or gives up earlier. Abandons are rare and do not explain it. p is from the regression
+`duration ~ after3 × win + rating_diff` with standard errors clustered by player; it is one of several exploratory
+tests, so it is a hint rather than a finding.
 
-## 6. На вершині рейтинг не працює
+## 6. At the top, rating says little
 
 ![](6_rating_by_tier.png)
 
-Вплив +1 зірки різниці рейтингу (коефіцієнт логіту) окремо для трьох груп рангів. На Herald–Crusader і
-Archon–Legend рейтинг передбачає результат, на Divine–Immortal — ні: усі Immortal мають одне значення (36), тому
-рейтинг не розрізняє команди. Це **обмеження методу**: для цих рангів контроль рейтингу в H1 слабший, і це варто
-написати у звіті.
+The effect of +1 star of rating difference (logit coefficient), separately for three rank groups. At
+Herald–Crusader and Archon–Legend the rating predicts the outcome, at Divine–Immortal hardly: all Immortals share one
+value (36), so the rating cannot tell their teams apart. This is a **limitation of the method**: the rating control
+in H1 is weaker for these ranks (the report checks H1 without Immortals).
 
-## Застереження
+## Caveats
 
-- Графіки 3 і 4 побудовано на історіях 74 гравців з одного шарду. На кеші інших шардів їх можна перерахувати тим
-  самим скриптом, і даних стане ~3× більше.
-- Графіки показують зв'язок, а не причину. Що саме стоїть за «формою» (тільт, втома, команда, з якою грає гравець),
-  з цих даних не видно.
+- The figures show associations, not causes. What lies behind form (skill changes, tilt, the party a player plays
+  with) cannot be told apart from these data.
+- Figures 3 and 4 use the full histories of 312 focal players since 2024 (~300,000 games), not only the sampled
+  matches.

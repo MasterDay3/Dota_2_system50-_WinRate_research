@@ -1,13 +1,12 @@
 """Extra figures: is a match decided only by the rating difference, or also by streaks?
 
 Run: python3 extra_figures.py        (needs matplotlib, numpy, pandas, statsmodels)
-Reads data/shards/*.csv (rated matches of all team members) and, for figures 3 and 4, the full ranked
-match histories cached in data/raw_cache/players/*/matches.json (only the players collected on this
-machine). Writes PNGs to figures/extra/; explanations are in figures/extra/README.md.
+Reads data/dota_matches.csv (or data/shards/*.csv before the merge) and, for figures 3 and 4, the ranked results
+of every focal player since 2024 from data/focal_results.csv (written by history_features.py).
+Writes PNGs to figures/extra/; explanations are in figures/extra/README.md.
 """
 
 import glob
-import json
 import os
 
 import matplotlib
@@ -20,8 +19,7 @@ import statsmodels.formula.api as smf
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "figures", "extra")
-HISTORY_FROM = pd.Timestamp("2024-01-01").timestamp()   # recent matchmaking only
-N_SHUFFLES = 300
+N_SHUFFLES = 200
 
 BLUE, ORANGE, LIGHT_BLUE = "#2a78d6", "#eb6834", "#86b6ef"
 INK, INK2, GRID, SURF = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
@@ -60,21 +58,22 @@ def cluster_fit(formula, df, kind=smf.logit):
 
 
 def load_rated():
-    files = [f for f in glob.glob(os.path.join(HERE, "data", "shards", "*.csv")) if os.path.getsize(f) > 200]
-    df = pd.concat(pd.read_csv(f) for f in files)
+    merged = os.path.join(HERE, "data", "dota_matches.csv")
+    if os.path.exists(merged):
+        df = pd.read_csv(merged)
+    else:
+        files = [f for f in glob.glob(os.path.join(HERE, "data", "shards", "*.csv")) if os.path.getsize(f) > 200]
+        df = pd.concat(pd.read_csv(f) for f in files)
     return df.drop_duplicates(["match_id", "account_id"]).dropna(subset=["rating_diff"]).reset_index(drop=True)
 
 
 def load_histories():
-    """[(wins array, start times array)] per cached player with >= 50 ranked matches, oldest first."""
-    out = []
-    for f in glob.glob(os.path.join(HERE, "data", "raw_cache", "players", "*", "matches.json")):
-        with open(f, encoding="utf-8") as fh:
-            ms = sorted((m for m in json.load(fh) if m.get("radiant_win") is not None), key=lambda m: m["start_time"])
-        if len(ms) >= 50:
-            out.append((np.array([int((m["player_slot"] < 128) == m["radiant_win"]) for m in ms]),
-                        np.array([m["start_time"] for m in ms])))
-    return out
+    """Results (1 = win) of every focal player with >= 50 ranked games since 2024, oldest first."""
+    path = os.path.join(HERE, "data", "focal_results.csv")
+    if not os.path.exists(path):
+        return []
+    res = pd.read_csv(path, dtype={"results": str})
+    return [np.frombuffer(r.encode(), dtype=np.uint8) - 48 for r in res.results if len(r) >= 50]
 
 
 def signed_streaks(w):
@@ -86,12 +85,18 @@ def signed_streaks(w):
     return out
 
 
-def count_loss_runs(w, k=5):
-    run = n = 0
-    for x in w:
-        run = run + 1 if x == 0 else 0
-        n += run == k
-    return n
+def count_runs(w, value, k=5):
+    """Number of runs of k or more equal results `value` in a row."""
+    hit = np.concatenate([[0], (w == value).astype(np.int8), [0]])
+    starts, ends = np.flatnonzero(np.diff(hit) == 1), np.flatnonzero(np.diff(hit) == -1)
+    return int(((ends - starts) >= k).sum())
+
+
+def shuffle_within(w, block, rng):
+    """Shuffles the results inside consecutive blocks of `block` games (the whole history if block = 0)."""
+    if not block:
+        return rng.permutation(w)
+    return np.concatenate([rng.permutation(w[i:i + block]) for i in range(0, len(w), block)])
 
 
 # ---------------------------------------------------------------- figures from rated matches
@@ -107,31 +112,32 @@ def fig_rating_diff(R):
     for i, (m, n) in enumerate(zip(g["mean"], g["size"])):
         ax.text(i + 0.1, m, f"{m:.0%}", va="center", color=INK, fontsize=10)
     ax.set_xticks(x, labels)
-    ax.set_xlabel("Різниця рейтингів команд у зірках медалі (моя команда − суперники)")
-    ax.set_ylabel("Частка перемог"); ax.set_ylim(0.3, 0.75); ax.yaxis.set_major_formatter(PCT)
-    finish(fig, ax, "1_rating_diff.png", "1. Рейтинг передбачає результат слабко",
-           f"Навіть команда, сильніша на 2+ зірки, виграє лише ~{g['mean'].iloc[-1]:.0%}. {len(R)} матчів",
-           "Як читати: кожна точка — частка перемог у матчах з такою різницею рейтингів, вертикальна риска — 95% довірчий\n"
-           "інтервал. Пунктир — 50%. Що більший нахил, то сильніше рейтинг визначає результат. Нахил є, але малий:\n"
-           "матчмейкінг збирає майже рівні команди, тому результат близький до підкидання монетки.", -0.22)
+    ax.set_xlabel("Rating difference of the teams in medal stars (my team − opponents)")
+    ax.set_ylabel("Win rate"); ax.set_ylim(0.3, 0.75); ax.yaxis.set_major_formatter(PCT)
+    finish(fig, ax, "1_rating_diff.png", "1. Teams are balanced, so rating differences decide little",
+           f"Even a team 2+ stars stronger wins only ~{g['mean'].iloc[-1]:.0%}. {len(R)} matches",
+           "How to read: each dot is the win rate in matches with this rating difference, the bar is the 95% confidence\n"
+           "interval, the dashed line is 50%. The slope is real but small: the matchmaker balances teams on hidden MMR,\n"
+           "so the medal differences we see are small and partly measurement noise.", -0.22)
 
 
 def fig_loss_streak(R):
     g = R.groupby(R.loss_streak.clip(upper=5).astype(int)).win.agg(["mean", "size"])
     fig, ax = plt.subplots(figsize=(8, 4.5))
     ax.axhline(R.win.mean(), color=INK2, lw=1, ls="--")
-    ax.text(2.5, R.win.mean() + 0.005, "усі матчі", color=INK2, fontsize=9, ha="center")
+    ax.text(2.5, R.win.mean() + 0.005, "all matches", color=INK2, fontsize=9, ha="center")
     for i, (s, m, n) in enumerate(zip(g.index, g["mean"], g["size"])):
         dots(ax, [i], [m], [ci95(m, n)], BLUE if s < 3 else ORANGE)
         ax.text(i, m + ci95(m, n) + 0.012, f"{m:.0%}\nn={n}", ha="center", color=INK, fontsize=9)
     ax.set_xticks(range(len(g)), ["0", "1", "2", "3", "4", "5+"])
-    ax.set_xlabel("Поразок поспіль перед матчем")
-    ax.set_ylabel("Частка перемог"); ax.set_ylim(0.3, 0.68); ax.yaxis.set_major_formatter(PCT)
-    finish(fig, ax, "2_loss_streak.png", "2. Поріг після 3 поразок",
-           "Після 0–2 поразок нічого не змінюється, з 3-ї поразки поспіль частка перемог падає",
-           "Як читати: точка — частка перемог у матчах, перед якими гравець програв стільки разів поспіль; риска — 95% ДІ,\n"
-           "n — кількість матчів. Помаранчеві точки (3+) — «після серії» в нашій гіпотезі H1. Інтервали в групах 4 і 5+\n"
-           "широкі, бо таких матчів мало, тому в моделі їх об'єднано в одну групу «3+».", -0.2)
+    ax.set_xlabel("Losses in a row before the match")
+    ax.set_ylabel("Win rate"); ax.set_ylim(0.3, 0.68); ax.yaxis.set_major_formatter(PCT)
+    finish(fig, ax, "2_loss_streak.png", "2. The win rate drops from the third loss in a row",
+           "After 0–2 losses nothing changes; after 3 or more the win rate is lower",
+           "How to read: a dot is the win rate in matches played after this many losses in a row; the bar is the 95% CI,\n"
+           "n is the number of matches. Orange dots (3+) are \"after a streak\" in the report. Groups 4 and 5+ are small,\n"
+           "so their intervals are wide. The shape was seen in the data, so the planned test uses the streak length itself.",
+           -0.2)
 
 
 def fig_duration(R):
@@ -141,22 +147,23 @@ def fig_duration(R):
     g = R.groupby(["after3", "win"]).dur.agg(["mean", "sem"])
     fig, ax = plt.subplots(figsize=(7.5, 4.5))
     width = 0.36
-    for j, (a, color, label) in enumerate([(0, BLUE, "звичайний матч"), (1, ORANGE, "після 3+ поразок")]):
+    for j, (a, color, label) in enumerate([(0, BLUE, "other matches"), (1, ORANGE, "after 3+ losses")]):
         vals = [g.loc[(a, 0), "mean"], g.loc[(a, 1), "mean"]]
         errs = [1.96 * g.loc[(a, 0), "sem"], 1.96 * g.loc[(a, 1), "sem"]]
         xs = np.arange(2) + (j - 0.5) * (width + 0.02)
         ax.bar(xs, vals, width, color=color, label=label, yerr=errs, error_kw=dict(ecolor=INK2, lw=1.5))
         for xx, v, e in zip(xs, vals, errs):
-            ax.text(xx, v + e + 0.6, f"{v:.1f} хв", ha="center", fontsize=10, color=INK)
-    ax.set_xticks([0, 1], ["Програні матчі", "Виграні матчі"])
-    ax.set_ylabel("Середня тривалість, хв"); ax.set_ylim(0, 50)
+            ax.text(xx, v + e + 0.6, f"{v:.1f} min", ha="center", fontsize=10, color=INK)
+    ax.set_xticks([0, 1], ["Lost matches", "Won matches"])
+    ax.set_ylabel("Mean duration, min"); ax.set_ylim(0, 50)
     ax.legend(frameon=False, loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.24))
     lost_gap = g.loc[(0, 0), "mean"] - g.loc[(1, 0), "mean"]
-    finish(fig, ax, "5_duration.png", "5. Після серії поразки стають розгромами",
-           f"Програні матчі після серії коротші на ~{lost_gap:.0f} хв (p = {p:.3f})",
-           "Як читати: висота стовпчика — середня тривалість матчу, риска — 95% ДІ. Після серії поразок програні матчі\n"
-           "закінчуються помітно швидше: команда розвалюється або здається раніше. Виграні матчі такими не стають.\n"
-           "Це поведінковий слід тільту, який не залежить від рейтингу. p — з регресії з контролем rating_diff.", -0.33)
+    finish(fig, ax, "5_duration.png", "5. Lost matches after a streak end sooner",
+           f"Lost matches after a 3+ streak are ~{lost_gap:.0f} min shorter (p = {p:.3f}, exploratory)",
+           "How to read: bar height is the mean match duration, the thin line on top is the 95% CI. After a losing streak, lost\n"
+           "matches end sooner (the team collapses or gives up earlier); won matches do not change. Abandons do not explain\n"
+           "it. p is from a regression with rating_diff controlled and SE clustered by player; one of several exploratory tests.",
+           -0.33)
 
 
 def fig_rating_by_tier(R):
@@ -173,22 +180,22 @@ def fig_rating_by_tier(R):
         ax.errorbar([b], [i], xerr=[[b - lo], [hi - b]], fmt="o", color=BLUE, ms=8, lw=2, mec=SURF, mew=2)
         ax.text(hi + 0.02, i, f"n={n}", va="center", color=INK2, fontsize=9)
     ax.set_yticks(range(len(rows)), [r[0] for r in rows]); ax.invert_yaxis(); ax.grid(axis="y", visible=False)
-    ax.set_xlabel("Вплив +1 зірки різниці рейтингу (коефіцієнт логіту)")
-    finish(fig, ax, "6_rating_by_tier.png", "6. На вершині рейтинг не працює",
-           "На низьких і середніх рангах рейтинг передбачає результат, на Divine–Immortal — ні",
-           "Як читати: точка — наскільки +1 зірка різниці рейтингу збільшує шанс на перемогу, лінія — 95% ДІ. Якщо лінія\n"
-           "перетинає 0, впливу не видно. На вершині всі Immortal мають одне значення (36), тому рейтинг не розрізняє\n"
-           "команди. Це обмеження методу: висновки про контроль рейтингу для цих рангів слабші.", -0.22)
+    ax.set_xlabel("Effect of +1 star of rating difference (logit coefficient)")
+    finish(fig, ax, "6_rating_by_tier.png", "6. At the top, rating says little",
+           "At low and middle ranks rating predicts the outcome, at Divine–Immortal it hardly does",
+           "How to read: a dot is how much +1 star of rating difference raises the log-odds of winning, the line is the\n"
+           "95% CI; a line crossing 0 means no visible effect. All Immortals share one value (36), so rating cannot tell\n"
+           "their teams apart. This limits the rating control for these ranks.", -0.22)
 
 
 # ---------------------------------------------------------------- figures from full histories
 
 def fig_momentum(H):
     dev = {k: [] for k in range(-5, 6) if k}
-    for w, t in H:
+    for w in H:
         st = signed_streaks(w)
         for i in range(len(w)):
-            if t[i] < HISTORY_FROM or st[i] == 0:
+            if st[i] == 0:
                 continue
             # local level: games i-60..i+60 without i-10..i+10, so neither the streak nor skill drift counts
             idx = [j for j in range(max(0, i - 60), min(len(w), i + 61)) if abs(j - i) > 10]
@@ -205,40 +212,51 @@ def fig_momentum(H):
     ax.set_ylim(-0.11, 0.075)
     ax.yaxis.set_major_locator(mt.MultipleLocator(0.02))
     ax.yaxis.set_major_formatter(mt.FuncFormatter(lambda v, _: f"{v * 100:+.0f}" if round(v * 100) else "0"))
-    ax.set_xticks(ks, ["5+ пор.", "4", "3", "2", "1 пор.", "1 пер.", "2", "3", "4", "5+ пер."])
-    ax.set_xlabel("Серія перед матчем:  ← поразки | перемоги →")
-    ax.set_ylabel("Відхилення від свого рівня, п.п.")
-    ax.text(-4.75, m[0], f"{m[0] * 100:+.1f} п.п.", va="center", color=INK, fontsize=10)
-    ax.text(5, m[-1] + e[-1] + 0.004, f"{m[-1] * 100:+.1f} п.п.", ha="center", va="bottom", color=INK, fontsize=10)
-    finish(fig, ax, "3_momentum.png", "3. «Форма»: результати злипаються в серії",
-           f"Після серії поразок гравець виграє рідше за свій рівень, після перемог частіше. "
-           f"{n:,} матчів, {len(H)} гравців".replace(f"{n:,}", f"{n:,}".replace(",", " ")),
-           "Як читати: точка — наскільки частка перемог після такої серії відрізняється від звичайного рівня цього ж гравця\n"
-           "(його ігри ±60 матчів навколо, без 10 найближчих). Риска — 95% ДІ. Якби матчі були незалежні, усі точки лежали б\n"
-           "на нулі; якби рейтинг «повертав до 50%», після перемог точки були б нижче нуля. Ми бачимо зростання зліва направо.",
-           -0.2)
+    ax.set_xticks(ks, ["5+ L", "4", "3", "2", "1 L", "1 W", "2", "3", "4", "5+ W"])
+    ax.set_xlabel("Streak before the match:  ← losses | wins →")
+    ax.set_ylabel("Difference from own level, pp")
+    ax.text(-4.75, m[0], f"{m[0] * 100:+.1f} pp", va="center", color=INK, fontsize=10)
+    ax.text(5, m[-1] + e[-1] + 0.004, f"{m[-1] * 100:+.1f} pp", ha="center", va="bottom", color=INK, fontsize=10)
+    finish(fig, ax, "3_momentum.png", "3. Form: results cluster in both directions",
+           f"After losses a player wins less often than their own level, after wins more often. "
+           f"{n:,} games, {len(H)} players",
+           "How to read: a dot is how much the win rate after such a streak differs from the usual level of the same player\n"
+           "(their games within ±60 matches, without the 10 nearest). The bar is the 95% CI. If games were independent, all\n"
+           "dots would be at zero; if the rating \"pulled back to 50%\", dots after wins would be below zero.", -0.2)
 
 
 def fig_streaks_vs_chance(H):
-    recent = [w[t >= HISTORY_FROM] for w, t in H]
-    observed = sum(count_loss_runs(w) for w in recent)
     rng = np.random.default_rng(0)
-    shuffled = [sum(count_loss_runs(rng.permutation(w)) for w in recent) for _ in range(N_SHUFFLES)]
-    p = (sum(s >= observed for s in shuffled) + 1) / (N_SHUFFLES + 1)
+    rows = []
+    for block, label in [(0, "shuffled over the whole history"), (20, "shuffled within blocks of 20 games")]:
+        sims = [[shuffle_within(w, block, rng) for w in H] for _ in range(N_SHUFFLES)]
+        for value, name in [(0, "5+ losses in a row"), (1, "5+ wins in a row")]:
+            observed = sum(count_runs(w, value) for w in H)
+            shuffled = np.array([sum(count_runs(w, value) for w in sim) for sim in sims])
+            p = (np.sum(shuffled >= observed) + 1) / (N_SHUFFLES + 1)
+            rows.append((label, name, observed, shuffled.mean(), p))
     fig, ax = plt.subplots(figsize=(8, 4.5))
-    ax.hist(shuffled, bins=25, color=LIGHT_BLUE, edgecolor=SURF, linewidth=2)
-    ax.axvline(observed, color=ORANGE, lw=2.5)
-    ax.set_ylim(0, ax.get_ylim()[1] * 1.2)
-    top = ax.get_ylim()[1] * 0.93
-    ax.text(observed - 3, top, f"реально: {observed}", color=INK, ha="right", fontsize=10)
-    ax.text(np.mean(shuffled), top, f"випадковість: ~{np.mean(shuffled):.0f}", color=INK2, ha="center", fontsize=10)
-    ax.set_xlabel("Кількість серій з 5+ поразок поспіль"); ax.set_ylabel("Кількість симуляцій")
-    finish(fig, ax, "4_streaks_vs_chance.png", "4. Довгих серій поразок більше, ніж дає випадковість",
-           f"Реально {observed} серій, випадковість дає ~{np.mean(shuffled):.0f} "
-           f"(+{(observed / np.mean(shuffled) - 1) * 100:.0f}%, p < {p:.3f})",
-           f"Як читати: ми {N_SHUFFLES} разів перемішали результати кожного гравця (та сама кількість перемог і поразок,\n"
-           "але випадковий порядок) і щоразу рахували серії з 5+ поразок — це блакитна гістограма. Помаранчева лінія —\n"
-           "реальна кількість. Вона правіше за всі симуляції, тобто серії поразок — не просто невезіння.", -0.2)
+    for i, (label, color) in enumerate([("shuffled over the whole history", LIGHT_BLUE),
+                                        ("shuffled within blocks of 20 games", BLUE)]):
+        sel = [r for r in rows if r[0] == label]
+        xs = np.arange(2) + (i - 0.5) * 0.38
+        vals = [(o / m - 1) for _, _, o, m, _ in sel]
+        ax.bar(xs, vals, 0.36, color=color, label=label)
+        for x, v, (_, _, o, m, p) in zip(xs, vals, sel):
+            ax.text(x, v + 0.003, f"+{v:.0%}\n{o} vs {m:.0f}", ha="center", va="bottom", fontsize=9, color=INK)
+    ax.set_xticks([0, 1], ["5+ losses in a row", "5+ wins in a row"])
+    ax.set_ylabel("More streaks than chance"); ax.yaxis.set_major_formatter(PCT)
+    ax.set_ylim(0, max((o / m - 1) for _, _, o, m, _ in rows) * 1.45)
+    ax.legend(frameon=False, loc="upper left")
+    p_max = max(r[4] for r in rows)
+    finish(fig, ax, "4_streaks_vs_chance.png", "4. Long streaks of both kinds are more frequent than chance",
+           f"{sum(len(w) for w in H):,} games of {len(H)} players since 2024; every excess has p ≤ {p_max:.3f} "
+           f"({N_SHUFFLES} shuffles)",
+           f"How to read: we shuffled each player's results {N_SHUFFLES} times (same wins and losses, random order) and\n"
+           "counted streaks of 5+; a bar is how many more streaks the real order has. Light bars shuffle the whole history,\n"
+           "dark bars only within blocks of 20 consecutive games, which keeps slow changes of skill. Win streaks are\n"
+           "over-represented as much as losing streaks: results cluster in both directions (form), not only after losses.",
+           -0.2)
 
 
 def main():
@@ -251,9 +269,9 @@ def main():
     fig_rating_by_tier(R)
     H = load_histories()
     if not H:
-        print("no cached match histories in data/raw_cache/players: figures 3 and 4 skipped")
+        print("no data/focal_results.csv (run history_features.py): figures 3 and 4 skipped")
         return
-    print(f"cached histories: {len(H)} players")
+    print(f"focal histories: {len(H)} players")
     fig_momentum(H)
     fig_streaks_vs_chance(H)
 

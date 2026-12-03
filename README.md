@@ -149,26 +149,28 @@ MODE=merge python3 collect_matches.py                   # joins data/shards/*.cs
 
 ## How to analyse
 
-Requirements: `pip install matplotlib numpy scipy statsmodels`.
+Requirements: `pip install numpy pandas scipy statsmodels matplotlib jupyter`.
 
 ```bash
-python3 test_analysis.py   # unit tests of the helpers
-python3 analysis.py        # reads data/dota_matches.csv (or data/shards/*.csv before the merge)
+python3 test_history_features.py   # unit tests of the history helpers
+python3 history_features.py        # from the local cache, no API requests: adds this machine's rows to
+                                   # data/history_features.csv and data/focal_results.csv
+jupyter notebook report.ipynb      # the report: every number, figure and test
+python3 extra_figures.py           # presentation figures in figures/extra/ (explained in figures/extra/README.md)
 ```
 
-`analysis.py` prints the descriptive statistics and every test from [methodology.md](methodology.md), and saves
-the plots to `figures/`:
+[report.ipynb](report.ipynb) is the single place where the analysis is done. It reads `data/dota_matches.csv` (or
+`data/shards/*.csv` before the merge) and the files written by `history_features.py`, so it needs nobody's local
+cache:
 
-1. `1_distributions.png`: histograms of `own_rating`, `loss_streak`, `rating_diff`, `full_diff`;
-2. `2_team_vs_opp.png`: `opp_rating` against `team_rating` with y = x;
-3. `3_win_rate_by_rating_diff.png`: win rate by `rating_diff` interval with 95% CI;
-4. `4_boxplots_by_streak.png`: `rating_diff`, `full_diff`, `mate_gap`, `opp_gap` after a 3+ losing streak vs the rest;
-5. `5_logit_curves.png`: fitted P(win) against `rating_diff` for `loss_streak` = 0 and 5.
+- `data/history_features.csv`: per (match, player) the player's long-run win rate (without the 10 games on each
+  side of the match), win streak, games in the last 24 hours and the pause before the match;
+- `data/focal_results.csv`: the results of every focal player's ranked games since 2024-01-01 in time order, for
+  the runs, χ² goodness-of-fit and permutation tests of streaks.
 
 Derived variables: `full_diff = (n_team_rated · team_rating + own_rating) / (n_team_rated + 1) − opp_rating`,
 `mate_gap = team_rating − own_rating`, `opp_gap = opp_rating − own_rating`, `after_streak = loss_streak ≥ 3`.
-Beyond the methodology, H1 is also reported with standard errors clustered by player and with `own_rating` as a
-control, and H2-C with the regressions `gap ~ loss_streak + own_rating`. The 70/30 split is deterministic.
+Hypotheses, tests and their reading: [methodology.md](methodology.md) and the notebook itself.
 
 ## Older files
 

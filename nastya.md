@@ -25,6 +25,49 @@ every day.
 
 **Update (Dec 1):** Mykola finished his shard and now collects the **last 24 players of your batch 2** (file `data/shards/b2_shard3of3_tail24.csv`). After `git pull` your run skips them automatically and prints `the last 24 players of this shard are collected by a helper`, so your batch 2 is complete at 40 players. Nothing else changes.
 
+**Update (Dec 3): your collection is done. One last run, then you are finished.**
+
+- Your batch 1 (40 players) and your part of batch 2 (its first 36 players) are complete. The other 28
+  players of your batch 2 are in `data/shards/b2_shard3of3_tail28.csv` (Mykola has already collected them). **After the steps below do not
+  run the collection again.**
+- The collector now also records where each rank comes from, abandons and the dropped matches. One run rebuilds your
+  files with these columns **from your cache** (`data/raw_cache/`), so it makes no requests (or only a few).
+- We now work on the **`dev`** branch: the new code and the report are there.
+
+macOS / Linux:
+```bash
+cd Dota_2_system50-_WinRate_research
+git stash                               # only if git says you have local changes; the rebuild recreates your files
+git fetch
+git checkout dev
+git pull
+python3 test_collect_matches.py         # last line: "... tests passed"
+SHARD=3/3 python3 collect_matches.py
+python3 history_features.py
+git add data/shards/shard3of3.csv data/shards/shard3of3_stats.json
+git add data/shards/b2_shard3of3.csv data/shards/b2_shard3of3_stats.json
+git add data/dropped/ data/history_features.csv data/focal_results.csv
+git commit -m "chore(core): rebuild shard 3 of 3 with rank sources, abandons and dropped rows"
+git push
+```
+
+Windows (PowerShell): the same, with these three lines instead of the `python3` ones:
+```powershell
+py test_collect_matches.py
+$env:SHARD="3/3"; py collect_matches.py
+py history_features.py
+```
+
+Check before pushing:
+- batch 1 report: `40 focal players`, `status: complete`, `requests this run: 0` (or close to 0);
+- batch 2 report: `(the last 28 players of this shard are collected by a helper: skipped)`, `36 focal players`,
+  `status: complete`, requests close to 0;
+- `history_features.py` prints `loss_streak mismatches among added: 0`;
+- `git status` shows new files in `data/dropped/` (`shard3of3.csv`, `b2_shard3of3.csv`).
+
+If the run starts downloading (many lines like `player 3/40 ...` that take minutes, `requests` in the hundreds),
+stop it with Ctrl+C and write to Mykola: your cache is probably gone, and he will rebuild your files instead.
+
 ## 1. What we collect and why
 
 Research question: is a ranked match outcome explained only by the rating difference between the teams, or does a
@@ -55,7 +98,7 @@ nothing is downloaded twice.
    ```bash
    git clone https://github.com/MasterDay3/Dota_2_system50-_WinRate_research.git
    cd Dota_2_system50-_WinRate_research
-   git checkout main && git pull
+   git checkout dev && git pull
    ```
 3. Make sure `data/focal_players.csv` exists. `data/focal_players_b2.csv` (batch 2) appears after Mykola pushes it;
    until then the script simply stops after batch 1.

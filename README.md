@@ -26,6 +26,8 @@ matchmaking give a player stronger opponents or weaker teammates after a losing 
 | `n_team_rated`, `n_opp_rated` | how many teammates (0–4) / opponents (0–5) had a known rating; always ≥ 3 in the file |
 | `loss_streak` | number of consecutive losses immediately **before** this match, computed over the player's full ranked history |
 | `party_size` | size of the focal player's party (1 = solo queue) |
+| `n_rated_hist` | how many of the rated teammates and opponents got their rank from a real rank-history entry (rule 1 below); the rest come from an unchanged current rank (rule 2) |
+| `abandon_team`, `abandon_opp` | players who abandoned the match (`leaver_status ≥ 2`) on the focal player's side (including them) / on the opposing side |
 
 Map side (Radiant/Dire) is used only to determine `win` and is not a variable in the dataset.
 
@@ -63,8 +65,17 @@ when it next checks the profile, so a reconstructed rank can lag the true one by
 towards winners).
 
 **Check:** OpenDota stores its own match-time average rank of each lobby (`average_rank` in the player history).
-The collector compares it with the lobby mean of our reconstructed ranks and prints the correlation and mean
-difference in its report.
+The collector compares it with the lobby mean of our reconstructed ranks and prints the correlation, the mean
+difference, the mean absolute difference and the share of lobbies within one step. The correlation (≈ 0.99) is
+high mostly because lobbies of different medals are far apart, so the absolute agreement (mean |difference| ≈ 0.9
+step, ~76% within one step) is the more honest number. `average_rank` comes from the same OpenDota rank table, so it
+checks consistency, not the staleness of rule 2.
+
+**Rule 2 is the weak point.** Only ~43% of the ranks of other players come from a real history entry; the rest are
+current ranks of players whose history is empty. An empty history most likely means that OpenDota has not refreshed
+the profile since the history began, not that the rank stayed the same, so such a rank can be months old. It is
+still a value from before the match (no leak of the result), but it is noisy. `n_rated_hist` lets the analysis
+check how results change when most ranks of a row come from real history.
 
 ### Rating scale
 
@@ -92,7 +103,9 @@ is only available as a current value, so all Immortals get one value (36): the s
   `own_rating` is known.
 - A row is dropped if fewer than 3 of the 4 teammates or fewer than 3 of the 5 opponents have a known rating. The
   collector stops checking a match as soon as this threshold can no longer be reached (saves requests) and reports
-  how many rows were dropped.
+  how many rows were dropped. Every dropped (player, match) pair is logged with its reason in `data/dropped/`
+  (`match_id, account_id, start_time, win, loss_streak, reason`; reason = `team_unrated`, `opp_unrated`,
+  `not_ranked` or `focal_missing`), so one can check that drops do not depend on the losing streak.
 
 ### Known limitations
 
@@ -129,7 +142,8 @@ MODE=merge python3 collect_matches.py                   # joins data/shards/*.cs
   next day.
 - An API key (`export OPENDOTA_API_KEY=...`, never commit it) raises the limit to 300/min; calls above 3,000/day are
   billed by OpenDota.
-- Each shard writes a `.csv` and a `_stats.json`; collect and merge print a check report
+- Each shard writes a `.csv`, a `_stats.json` and a log of dropped rows in `data/dropped/`; the merge also writes
+  `data/dota_matches_dropped.csv`. Collect and merge print a check report
   (rows, players, unique matches, missing ratings, win rate, `loss_streak` and `rating_diff` distributions,
   validation against `average_rank`, 3 match links for a manual check on opendota.com).
 

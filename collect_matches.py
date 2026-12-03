@@ -54,7 +54,10 @@ MEDALS = range(1, 9)          # 1 Herald ... 7 Divine, 8 Immortal
 
 COLUMNS = ["match_id", "account_id", "start_time", "duration", "win", "own_rating",
            "team_rating", "opp_rating", "rating_diff", "n_team_rated", "n_opp_rated",
-           "loss_streak", "party_size"]
+           "loss_streak", "party_size", "n_rated_hist", "abandon_team", "abandon_opp"]
+DROPPED_COLUMNS = ["match_id", "account_id", "start_time", "win", "loss_streak", "reason"]
+DROPPED_DIR = os.path.join(HERE, "data", "dropped")
+ABANDON_STATUS = 2            # leaver_status >= 2: left for too long, abandoned, AFK or never connected
 
 
 class QuotaExhausted(Exception):
@@ -132,6 +135,11 @@ def rank_at(history, t, current_rank_tier=None):
 
 def player_won(player_slot, radiant_win):
     return int((player_slot < 128) == bool(radiant_win))
+
+
+def abandons(players):
+    """Number of players who abandoned (leaver_status >= 2); 0 and 1 (short disconnect) do not count."""
+    return sum((p.get("leaver_status") or 0) >= ABANDON_STATUS for p in players)
 
 
 def loss_streaks(history):
@@ -437,42 +445,53 @@ def rate_side(c, players, t, needed, stats=None):
     return ratings, unknown, True
 
 
-def build_row(c, account_id, match_id, streaks, own_history, stats):
+def build_row(c, account_id, match_id, streaks, own_history, stats, dropped=None):
+    """One dataset row, or None; a dropped (player, match) is appended to `dropped` with its reason."""
     m = get_match(c, match_id)
+
+    def drop(reason, counter, win=None):
+        stats[counter] += 1
+        if dropped is not None:
+            dropped.append({"match_id": match_id, "account_id": account_id,
+                            "start_time": (m or {}).get("start_time"), "win": win,
+                            "loss_streak": streaks.get(match_id), "reason": reason})
+
     if not m or m.get("lobby_type") != 7 or m.get("radiant_win") is None:
-        stats["skipped_not_ranked"] += 1
-        return None
+        return drop("not_ranked", "skipped_not_ranked")
     me = next((p for p in m["players"] if p.get("account_id") == account_id), None)
     if me is None:
-        stats["skipped_focal_missing"] += 1
-        return None
+        return drop("focal_missing", "skipped_focal_missing")
     radiant = me["player_slot"] < 128
+    win = player_won(me["player_slot"], m["radiant_win"])
     mates = [p for p in m["players"] if (p["player_slot"] < 128) == radiant and p is not me]
     opps = [p for p in m["players"] if (p["player_slot"] < 128) != radiant]
     t = m["start_time"]
+    source = {"rated_from_history": 0, "rated_from_unchanged": 0}   # where this row's ranks come from
 
-    team, team_unknown, ok = rate_side(c, mates, t, MIN_RATED, stats)
+    team, team_unknown, ok = rate_side(c, mates, t, MIN_RATED, source)
     stats["checked_players"] += len(team) + team_unknown
     stats["missing_players"] += team_unknown
     if not ok or len(mates) != 4:
-        stats["dropped_team"] += 1
-        return None
-    opp, opp_unknown, ok = rate_side(c, opps, t, MIN_RATED, stats)
+        return drop("team_unrated", "dropped_team", win)
+    opp, opp_unknown, ok = rate_side(c, opps, t, MIN_RATED, source)
     stats["checked_players"] += len(opp) + opp_unknown
     stats["missing_players"] += opp_unknown
     if not ok or len(opps) != 5:
-        stats["dropped_opp"] += 1
-        return None
+        return drop("opp_unrated", "dropped_opp", win)
+    for k, v in source.items():
+        stats[k] += v
 
     own = rank_at(own_history, t, me.get("rank_tier"))
     team_rating, opp_rating = mean(team), mean(opp)
     row = {
         "match_id": match_id, "account_id": account_id, "start_time": t,
-        "duration": m.get("duration"), "win": player_won(me["player_slot"], m["radiant_win"]),
+        "duration": m.get("duration"), "win": win,
         "own_rating": own, "team_rating": round(team_rating, 3), "opp_rating": round(opp_rating, 3),
         "rating_diff": round(team_rating - opp_rating, 3),
         "n_team_rated": len(team), "n_opp_rated": len(opp),
         "loss_streak": streaks.get(match_id), "party_size": me.get("party_size"),
+        "n_rated_hist": source["rated_from_history"],
+        "abandon_team": abandons(mates + [me]), "abandon_opp": abandons(opps),
     }
     # validation only (not in the CSV): lobby mean of reconstructed ranks vs OpenDota's
     # own match-time average_rank of the same match
@@ -483,8 +502,8 @@ def build_row(c, account_id, match_id, streaks, own_history, stats):
     return row
 
 
-def collect(c, players, stats, rows):
-    """Appends to `rows` in place, so rows survive a QuotaExhausted mid-run."""
+def collect(c, players, stats, rows, dropped=None):
+    """Appends to `rows` (and `dropped`) in place, so they survive a QuotaExhausted mid-run."""
     for i, aid in enumerate(players, 1):
         hist = get_history(c, aid)
         streaks = loss_streaks(hist)
@@ -495,7 +514,7 @@ def collect(c, players, stats, rows):
         stats["players_done"] += 1
         for g in sample_matches(hist, aid, MATCHES_PER_PLAYER, since):
             stats["sampled"] += 1
-            row = build_row(c, aid, g["match_id"], streaks, own_history, stats)
+            row = build_row(c, aid, g["match_id"], streaks, own_history, stats, dropped)
             if row:
                 rows.append(row)
         print(f"player {i}/{len(players)} {aid}: rows so far {len(rows)}, "
@@ -509,12 +528,21 @@ COUNTERS = ("players_total", "players_done", "sampled", "dropped_team", "dropped
             "rated_from_history", "rated_from_unchanged")
 
 
-def write_csv(rows, path):
-    rows = sorted(rows, key=lambda r: (r["account_id"], r["start_time"]))
+def write_csv(rows, path, columns=COLUMNS):
+    rows = sorted(rows, key=lambda r: (r["account_id"], r["start_time"] or 0))
     with open(path, "w", encoding="utf-8") as f:
-        f.write(",".join(COLUMNS) + "\n")
+        f.write(",".join(columns) + "\n")
         for r in rows:
-            f.write(",".join("" if r[k] is None else str(r[k]) for k in COLUMNS) + "\n")
+            f.write(",".join("" if r.get(k) is None else str(r[k]) for k in columns) + "\n")
+
+
+def parse_value(v):
+    if v == "":
+        return None
+    try:
+        return float(v) if "." in v else int(v)
+    except ValueError:
+        return v                                  # text, e.g. the drop reason
 
 
 def read_csv(path):
@@ -524,9 +552,14 @@ def read_csv(path):
     rows = []
     for line in lines[1:]:
         vals = line.split(",")
-        rows.append({k: (None if v == "" else float(v) if "." in v else int(v))
-                     for k, v in zip(header, vals)})
+        rows.append({k: parse_value(v) for k, v in zip(header, vals)})
     return rows
+
+
+def validation_agreement(pairs):
+    """(mean |difference|, share with |difference| <= 1 step) of (reconstructed, OpenDota) lobby ranks."""
+    diffs = [abs(a - b) for a, b in pairs]
+    return sum(diffs) / len(diffs), sum(d <= 1 for d in diffs) / len(diffs)
 
 
 def describe(name, xs):
@@ -571,9 +604,11 @@ def report(rows, stats, status):
     if pairs:
         r_val = pearson([p[0] for p in pairs], [p[1] for p in pairs])
         gap = mean([p[0] - p[1] for p in pairs])
+        mad, within = validation_agreement(pairs)
         print(f"validation, lobby mean of reconstructed ranks vs OpenDota match-time "
               f"average_rank: n={len(pairs)}, r={'n/a' if r_val is None else round(r_val, 3)}, "
-              f"mean difference={gap:+.2f} steps")
+              f"mean difference={gap:+.2f} steps, mean |difference|={mad:.2f} steps, "
+              f"within 1 step: {within:.1%} (r is driven by the spread between medals)")
     print("cross-check on opendota.com (winner, duration, focal player in the match, party size):")
     for r in sorted(rows, key=lambda r: pseudo_random_key(r["match_id"], 7))[:3]:
         print(f"  https://www.opendota.com/matches/{r['match_id']}  account {r['account_id']} "
@@ -634,10 +669,10 @@ def collect_shard(c, b, k, n, tail=0):
             print(f"\n(the last {claimed} players of this shard are collected by a helper: skipped)")
     print(f"\nbatch {b}, shard {k}/{n}{' tail' if tail else ''}: {len(players)} focal players "
           f"x up to {MATCHES_PER_PLAYER} matches")
-    stats, rows, status = new_stats(), [], "complete"
+    stats, rows, dropped, status = new_stats(), [], [], "complete"
     stats["players_total"] = len(players)
     try:
-        collect(c, players, stats, rows)
+        collect(c, players, stats, rows, dropped)
     except QuotaExhausted:
         status = "PARTIAL: daily quota reached, run the same command again tomorrow"
         print("\nDaily quota reached. Everything fetched so far is cached.")
@@ -647,6 +682,8 @@ def collect_shard(c, b, k, n, tail=0):
     os.makedirs(SHARD_DIR, exist_ok=True)
     base = os.path.join(SHARD_DIR, name)
     write_csv(rows, base + ".csv")
+    os.makedirs(DROPPED_DIR, exist_ok=True)
+    write_csv(dropped, os.path.join(DROPPED_DIR, name + ".csv"), DROPPED_COLUMNS)
     del stats["avg_rank_by_match"]
     stats["status"] = status
     with open(base + "_stats.json", "w", encoding="utf-8") as f:
@@ -670,6 +707,15 @@ def run_merge():
         statuses.append(f"{f[:-4]}: {s.get('status')}")
     unique = dedupe_rows(rows)
     write_csv(unique, OUTPUT)
+    if os.path.isdir(DROPPED_DIR):
+        dropped = []
+        for f in sorted(os.listdir(DROPPED_DIR)):
+            if f.endswith(".csv"):
+                dropped += read_csv(os.path.join(DROPPED_DIR, f))
+        dropped = dedupe_rows(dropped)
+        write_csv(dropped, OUTPUT[:-4] + "_dropped.csv", DROPPED_COLUMNS)
+        print(f"dropped (player, match) pairs with reasons: {len(dropped)} -> "
+              f"{os.path.relpath(OUTPUT[:-4] + '_dropped.csv', HERE)}")
     print(f"merged {len(files)} shards, {len(unique)} rows ({len(rows) - len(unique)} duplicates removed) "
           f"-> {os.path.relpath(OUTPUT, HERE)}")
     rows = unique

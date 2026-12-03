@@ -182,12 +182,82 @@ def test_dedupe_rows():
 def test_csv_roundtrip(tmp="test_roundtrip.csv"):
     row = {"match_id": 1, "account_id": 2, "start_time": 3, "duration": 4, "win": 1,
            "own_rating": None, "team_rating": 12.5, "opp_rating": 13.25, "rating_diff": -0.75,
-           "n_team_rated": 4, "n_opp_rated": 3, "loss_streak": 2, "party_size": 1}
+           "n_team_rated": 4, "n_opp_rated": 3, "loss_streak": 2, "party_size": 1,
+           "n_rated_hist": 5, "abandon_team": 0, "abandon_opp": 1}
+    dropped = {"match_id": 1, "account_id": 2, "start_time": None, "win": None, "loss_streak": 0,
+               "reason": "not_ranked"}
     try:
         cm.write_csv([row], tmp)
         assert cm.read_csv(tmp) == [row]
+        cm.write_csv([dropped], tmp, cm.DROPPED_COLUMNS)
+        assert cm.read_csv(tmp) == [dropped]
     finally:
         cm.os.remove(tmp)
+
+
+def test_abandons():
+    players = [{"leaver_status": 0}, {"leaver_status": 1}, {"leaver_status": 2}, {"leaver_status": 3},
+               {"leaver_status": None}, {}]
+    assert cm.abandons(players) == 2          # a short disconnect (1) is not an abandon
+
+
+def fake_match_client(match, ratings):
+    class FakeClient:
+        def get(self, endpoint, params=None, cache_key=None, trim=None):
+            if endpoint.startswith("/matches/"):
+                return match
+            return ratings[int(endpoint.split("/")[2])]
+    return FakeClient()
+
+
+def match_with(ranks, leaver=None):
+    """Focal player 1 on Radiant with players 2-5; opponents 6-10 on Dire."""
+    players = []
+    for i, aid in enumerate(range(1, 11)):
+        players.append({"account_id": aid, "player_slot": i if i < 5 else 128 + i - 5,
+                        "rank_tier": ranks.get(aid), "party_size": 1,
+                        "leaver_status": (leaver or {}).get(aid, 0)})
+    return {"match_id": 77, "start_time": cm.iso_to_unix("2026-09-01T00:00:00Z"), "duration": 1800,
+            "lobby_type": 7, "radiant_win": True, "players": players}
+
+
+def new_row_stats():
+    stats = cm.new_stats()
+    stats["avg_rank_by_match"] = {}
+    return stats
+
+
+def test_build_row_counts_rank_sources_and_abandons():
+    ranks = {aid: 33 for aid in range(1, 11)}
+    old = [{"time": "2026-08-01T00:00:00Z", "rank_tier": 33}]
+    ratings = {aid: (old if aid in (2, 6, 7) else []) for aid in range(1, 11)}
+    c = fake_match_client(match_with(ranks, leaver={3: 3, 8: 1, 9: 2}), ratings)
+    stats, dropped = new_row_stats(), []
+    row = cm.build_row(c, 1, 77, {77: 4}, old, stats, dropped)
+    assert row["win"] == 1 and row["loss_streak"] == 4 and dropped == []
+    assert row["n_team_rated"] == 4 and row["n_opp_rated"] == 5
+    assert row["n_rated_hist"] == 3                 # players 2, 6, 7; the rest unchanged current rank
+    assert row["abandon_team"] == 1 and row["abandon_opp"] == 1     # 3 abandoned; 8 only disconnected
+    assert stats["rated_from_history"] == 3 and stats["rated_from_unchanged"] == 6
+
+
+def test_build_row_logs_dropped_rows():
+    ranks = {1: 33, 2: 33, 6: 33, 7: 33, 8: 33, 9: 33, 10: 33}     # only 1 of 4 teammates rated
+    c = fake_match_client(match_with(ranks), {aid: [] for aid in range(1, 11)})
+    stats, dropped = new_row_stats(), []
+    assert cm.build_row(c, 1, 77, {77: 2}, [], stats, dropped) is None
+    assert stats["dropped_team"] == 1
+    assert dropped == [{"match_id": 77, "account_id": 1, "start_time": match_with({})["start_time"],
+                        "win": 1, "loss_streak": 2, "reason": "team_unrated"}]
+    c = fake_match_client(None, {})
+    assert cm.build_row(c, 1, 77, {77: 0}, [], stats, dropped) is None
+    assert dropped[-1]["reason"] == "not_ranked" and dropped[-1]["start_time"] is None
+
+
+def test_validation_agreement():
+    mad, within = cm.validation_agreement([[10.0, 10], [12.5, 11], [20.0, 22]])
+    assert abs(mad - (0 + 1.5 + 2) / 3) < 1e-12
+    assert abs(within - 1 / 3) < 1e-12
 
 
 def test_backoff_delay():

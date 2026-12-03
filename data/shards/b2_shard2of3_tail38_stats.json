@@ -1,0 +1,15 @@
+{
+ "players_total": 38,
+ "players_done": 0,
+ "sampled": 0,
+ "dropped_team": 0,
+ "dropped_opp": 0,
+ "skipped_not_ranked": 0,
+ "skipped_focal_missing": 0,
+ "checked_players": 0,
+ "missing_players": 0,
+ "rated_from_history": 0,
+ "rated_from_unchanged": 0,
+ "validation": [],
+ "status": "PARTIAL: being collected by Mykola"
+}

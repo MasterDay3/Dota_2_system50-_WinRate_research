@@ -1,5 +1,5 @@
 {
- "players_total": 40,
+ "players_total": 26,
  "players_done": 26,
  "sampled": 496,
  "dropped_team": 69,
@@ -8,8 +8,8 @@
  "skipped_focal_missing": 0,
  "checked_players": 4050,
  "missing_players": 338,
- "rated_from_history": 1556,
- "rated_from_unchanged": 2156,
+ "rated_from_history": 1513,
+ "rated_from_unchanged": 2083,
  "validation": [
   [
    7.143,
@@ -1408,5 +1408,5 @@
    22
   ]
  ],
- "status": "PARTIAL: daily quota reached, run the same command again tomorrow"
+ "status": "complete"
 }

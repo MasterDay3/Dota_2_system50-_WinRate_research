@@ -1,15 +1,15 @@
 {
- "players_total": 40,
+ "players_total": 36,
  "players_done": 36,
- "sampled": 707,
- "dropped_team": 83,
- "dropped_opp": 15,
+ "sampled": 720,
+ "dropped_team": 84,
+ "dropped_opp": 16,
  "skipped_not_ranked": 0,
  "skipped_focal_missing": 1,
- "checked_players": 5831,
- "missing_players": 484,
- "rated_from_history": 2350,
- "rated_from_unchanged": 3000,
+ "checked_players": 5947,
+ "missing_players": 490,
+ "rated_from_history": 2315,
+ "rated_from_unchanged": 2990,
  "validation": [
   [
    9.5,
@@ -2178,7 +2178,55 @@
   [
    23.8,
    23
+  ],
+  [
+   23.0,
+   23
+  ],
+  [
+   17.7,
+   17
+  ],
+  [
+   23.4,
+   26
+  ],
+  [
+   20.1,
+   18
+  ],
+  [
+   15.5,
+   18
+  ],
+  [
+   20.6,
+   21
+  ],
+  [
+   24.6,
+   24
+  ],
+  [
+   25.0,
+   22
+  ],
+  [
+   21.5,
+   20
+  ],
+  [
+   22.8,
+   25
+  ],
+  [
+   24.1,
+   24
+  ],
+  [
+   22.3,
+   23
   ]
  ],
- "status": "PARTIAL: daily quota reached, run the same command again tomorrow"
+ "status": "complete"
 }
